@@ -609,10 +609,20 @@ export function mapPikPakActualFileEpisodes(
       siblings?.has(candidate.episode - 1) || siblings?.has(candidate.episode + 1) ||
       siblings?.has(candidate.episode - 2) || siblings?.has(candidate.episode + 2))
       ? candidate.episode : undefined;
-    if (singleOrdinal === undefined && inferred === undefined &&
-        !/[화회부편集话話季기]|시즌|シーズン|에피소드/u.test(raw)) continue;
     const prefix = actualTitlePrefixes.get(name);
-    let local = (prefix ? raw.replace(prefix, '') : raw).replace(/(?:총|全|共)\s*\d{1,4}\s*(?:부작|화(?!질)|회|부(?!작)|편(?![\p{L}\p{N}])|集|话|話)|(?<!\d)\d{1,4}\s*부작/gu, '');
+    const evidence = prefix ? raw.replace(prefix, '') : raw;
+    // Some actual files use SS.01 EP.03, SS01 EP03, or S.01 EP.03.
+    // The common parser recognizes the episode but drops the season.
+    // Recover only a season directly paired with an explicit episode label,
+    // never a standalone "SS/S + number" or a folder/pack coordinate.
+    const separatedSeasonEpisodes = existing.seasons?.length ? [] : [
+      ...evidence.matchAll(/(?<![\p{L}\p{N}])S{1,2}[ ._-]*(\d{1,2})[ ._-]*E(?:P(?:ISODES?)?)?[ ._-]*(\d{1,4})(?:v\d{1,2})?(?![\p{L}\p{N}])/giu),
+    ].filter((match) => Number(match[1]) > 0 && Number(match[2]) > 0 &&
+      (!existing.episodes?.length || existing.episodes.includes(Number(match[2]))));
+    if (singleOrdinal === undefined && inferred === undefined &&
+        !separatedSeasonEpisodes.length &&
+        !/[화회부편集话話季기]|시즌|シーズン|에피소드/u.test(raw)) continue;
+    let local = evidence.replace(/(?:총|全|共)\s*\d{1,4}\s*(?:부작|화(?!질)|회|부(?!작)|편(?![\p{L}\p{N}])|集|话|話)|(?<!\d)\d{1,4}\s*부작/gu, '');
     const episodes = new Set<number>();
     const parts = new Set<number>();
     const seasons = new Set<number>();
@@ -631,6 +641,11 @@ export function mapPikPakActualFileEpisodes(
         if (n !== undefined && n >= a && n <= b) output.add(n);
       }
     };
+
+    for (const match of separatedSeasonEpisodes) {
+      positive(match[1], seasons);
+      if (!existing.episodes?.length) positive(match[2], episodes);
+    }
 
     // A localized season + prefix episode label is unambiguous:
     // "시즌 2 회 3" means S02E03, not E02.
