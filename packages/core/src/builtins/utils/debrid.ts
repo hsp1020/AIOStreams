@@ -410,14 +410,14 @@ async function processTorrentsForDebridService(
       service.id === 'pikpak' && !!magnetCheckResult?.files?.some(
         (file) => typeof file.complete === 'boolean'
       );
-    const partialFileNames = hasPikPakFileState
+    const actualFileNames = service.id === 'pikpak'
       ? mapPikPakActualFileEpisodes(
           torrent.title ?? magnetCheckResult?.name ?? '',
           magnetCheckResult?.files ?? [], parsedFiles, metadata
         )
       : parsedFiles;
     const eligibleFiles = hasPikPakFileState
-      ? pikpakPartialFiles(magnetCheckResult?.files ?? [], partialFileNames, metadata)
+      ? pikpakPartialFiles(magnetCheckResult?.files ?? [], actualFileNames, metadata)
       : undefined;
     // Never publish a heuristic fallback for a partial episode or sample.
     // Incomplete eligible main files can still appear as uncached results.
@@ -427,7 +427,7 @@ async function processTorrentsForDebridService(
       ? await selectFileInTorrentOrNZB(
           torrent,
           eligibleFiles ? { ...magnetCheckResult, files: eligibleFiles } : magnetCheckResult,
-          partialFileNames,
+          actualFileNames,
           metadata,
           {
             useLevenshteinMatching: false,
