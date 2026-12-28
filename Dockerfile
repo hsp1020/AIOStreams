@@ -63,6 +63,18 @@ RUN rm -rf packages/web/node_modules
 RUN pnpm install --prod --frozen-lockfile
 
 
+# Build the 12 fixed fallback videos on the native build platform.
+# FFmpeg itself never enters the runtime image.
+FROM --platform=$BUILDPLATFORM debian:13-slim AS notice-videos
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+COPY packages/server/src/static /notice-source
+COPY packages/server/src/utils/static-errors.ts /static-errors.ts
+COPY scripts/extend-notice-videos.sh /extend-notice-videos.sh
+RUN sh /extend-notice-videos.sh /notice-source /notice-output /static-errors.ts
+
+
 FROM builder AS runtime
 WORKDIR /runtime
 
@@ -81,6 +93,7 @@ COPY --from=builder /build/packages/frontend/dist ./packages/frontend/dist
 COPY --from=builder /build/packages/web/dist ./packages/web/dist
 COPY --from=builder /build/packages/server/dist ./packages/server/dist
 COPY --from=builder /build/packages/server/src/static ./packages/server/dist/static
+COPY --from=notice-videos /notice-output/ ./packages/server/dist/static/
 
 COPY --from=builder /build/resources ./resources
 COPY --from=builder /build/scripts ./scripts
