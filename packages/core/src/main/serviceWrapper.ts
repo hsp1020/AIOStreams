@@ -22,7 +22,10 @@ import {
 } from '../debrid/index.js';
 import { processTorrents } from '../builtins/utils/debrid.js';
 import { StreamContext } from '../streams/context.js';
-import { isServiceWrapEligibleP2PStream } from '../streams/utils.js';
+import {
+  isServiceWrapEligibleP2PStream,
+  shouldApplySeasonEpisodeMatching,
+} from '../streams/utils.js';
 import { parseTorrentTitleCached } from '../parser/title.js';
 import { PresetManager } from '../presets/presetManager.js';
 
@@ -174,6 +177,21 @@ export async function resolveServiceWrappedStreams(
   // Build metadata from StreamContext
   const metadata = await buildMetadata(context);
 
+  // A hash can be shared by multiple addons. Do not discard its wrapped
+  // result when any contributing addon is outside the configured episode
+  // filter; the normal per-stream filter still runs after wrapping.
+  const skipTitleSeasonEpisodeHashes = new Set<string>();
+  for (const stream of allTorrentSourceStreams) {
+    const hash = stream.torrent?.infoHash;
+    if (
+      hash &&
+      (!context.parsedId ||
+        !shouldApplySeasonEpisodeMatching(stream, userData, context.type, context.isAnime))
+    ) {
+      skipTitleSeasonEpisodeHashes.add(hash);
+    }
+  }
+
   // Process torrents through debrid services
   const processedTorrents = await processTorrents(
     uniqueTorrents,
@@ -181,7 +199,8 @@ export async function resolveServiceWrappedStreams(
     context.id,
     metadata,
     userData.ip,
-    userData.checkOwned
+    userData.checkOwned,
+    skipTitleSeasonEpisodeHashes
   );
 
   // Collect debrid processing errors

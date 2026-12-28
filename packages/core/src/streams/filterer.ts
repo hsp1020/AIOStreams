@@ -18,6 +18,7 @@ import {
 import StreamUtils, {
   shouldPassthroughStage,
   isServiceWrapEligibleP2PStream,
+  shouldApplySeasonEpisodeMatching,
 } from './utils.js';
 import { applyReleaseBlocklist } from '../release-blocklist/filter.js';
 import {
@@ -1141,7 +1142,7 @@ class StreamFilterer {
       const seasonEpisodeMatchingOptions = this.userData.seasonEpisodeMatching;
       if (
         !seasonEpisodeMatchingOptions ||
-        !seasonEpisodeMatchingOptions.enabled
+        !shouldApplySeasonEpisodeMatching(stream, this.userData, type, isAnime)
       ) {
         return true;
       }
@@ -1153,22 +1154,6 @@ class StreamFilterer {
       const requestedEpisode = Number.isInteger(Number(parsedId.episode))
         ? Number(parsedId.episode)
         : undefined;
-
-      if (
-        seasonEpisodeMatchingOptions.requestTypes?.length &&
-        (!seasonEpisodeMatchingOptions.requestTypes.includes(type) ||
-          (isAnime &&
-            !seasonEpisodeMatchingOptions.requestTypes.includes('anime')))
-      ) {
-        return true;
-      }
-
-      if (
-        seasonEpisodeMatchingOptions.addons?.length &&
-        !seasonEpisodeMatchingOptions.addons.includes(stream.addon.preset.id)
-      ) {
-        return true;
-      }
 
       // if the requested content is a movie and season/episode is present, filter out
       if (

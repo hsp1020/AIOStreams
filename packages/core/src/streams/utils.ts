@@ -30,6 +30,34 @@ export function shouldPassthroughStage(
   return false;
 }
 
+/**
+ * The season/episode filter's configured scope. Wrap uses the same predicate
+ * instead of treating all externally fetched torrents as filter targets.
+ */
+export function shouldApplySeasonEpisodeMatching(
+  stream: ParsedStream,
+  userData: UserData,
+  type: string,
+  isAnime: boolean
+): boolean {
+  const options = userData.seasonEpisodeMatching;
+  if (!options?.enabled) return false;
+  if (
+    shouldPassthroughStage(stream, 'filter') ||
+    shouldPassthroughStage(stream, 'episode')
+  ) {
+    return false;
+  }
+  if (
+    options.requestTypes?.length &&
+    (!options.requestTypes.includes(type) ||
+      (isAnime && !options.requestTypes.includes('anime')))
+  ) {
+    return false;
+  }
+  return !options.addons?.length || options.addons.includes(stream.addon.preset.id);
+}
+
 /** Whether resolveServiceWrappedStreams will actually pick up this stream. */
 export function isServiceWrapEligibleP2PStream(
   stream: ParsedStream,

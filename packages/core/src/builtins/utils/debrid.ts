@@ -49,7 +49,8 @@ function getValidationFailureReason(
   parsed: ParsedResult,
   metadata: Metadata,
   confirmed: boolean | undefined,
-  normTitles: Set<string> | null
+  normTitles: Set<string> | null,
+  skipTitleSeasonEpisodeValidation = false
 ): 'country' | 'title' | 'season' | 'episode' | null {
   if (confirmed !== true) {
     if (isCountryWrong(parsed, metadata)) return 'country';
@@ -67,8 +68,10 @@ function getValidationFailureReason(
       }
     }
   }
-  if (isSeasonWrong(parsed, metadata)) return 'season';
-  if (isEpisodeWrong(parsed, metadata)) return 'episode';
+  if (!skipTitleSeasonEpisodeValidation) {
+    if (isSeasonWrong(parsed, metadata)) return 'season';
+    if (isEpisodeWrong(parsed, metadata)) return 'episode';
+  }
   return null;
 }
 
@@ -115,7 +118,8 @@ export async function processTorrents(
   stremioId: string,
   metadata?: Metadata,
   clientIp?: string,
-  checkOwned: boolean = true
+  checkOwned: boolean = true,
+  skipTitleSeasonEpisodeHashes?: ReadonlySet<string>
 ): Promise<{
   results: TorrentWithSelectedFile[];
   errors: { serviceId: BuiltinServiceId; error: Error }[];
@@ -152,7 +156,8 @@ export async function processTorrents(
         metadata,
         clientIp,
         checkOwned,
-        parsedTitlesMap
+        parsedTitlesMap,
+        skipTitleSeasonEpisodeHashes
       );
       return { serviceId: service.id, ...serviceResult, error: null };
     } catch (error) {
@@ -227,7 +232,8 @@ async function processTorrentsForDebridService(
   metadata: Metadata | undefined,
   clientIp: string | undefined,
   checkOwned: boolean,
-  parsedTitlesMap: Map<string, ParsedResult>
+  parsedTitlesMap: Map<string, ParsedResult>,
+  skipTitleSeasonEpisodeHashes?: ReadonlySet<string>
 ): Promise<{
   results: TorrentWithSelectedFile[];
   magnetCheckMs: number;
@@ -340,7 +346,8 @@ async function processTorrentsForDebridService(
         parsedTorrent,
         metadata,
         torrent.confirmed,
-        normTitles
+        normTitles,
+        skipTitleSeasonEpisodeHashes?.has(torrent.hash ?? '')
       );
       if (reason === 'country' || reason === 'title') {
         filteredTitle++;
