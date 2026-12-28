@@ -40,6 +40,22 @@ const logger = createLogger('debrid:stremthru');
 
 const CHECK_CACHE_READ_BATCH = 500;
 
+// StremThru wait capabilities are process-local, not durable CDN media links.
+export function isStremThruPikPakWaitLink(link: string): boolean {
+  try {
+    const url = new URL(link);
+    return url.protocol === 'https:' && !url.username && !url.password &&
+      !url.search && !url.hash &&
+      /^\/v0\/store\/_\/pikpak-wait\/[A-Za-z0-9_-]{43}$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isPikPakWaitLink(serviceName: ServiceId, link: string): boolean {
+  return serviceName === 'pikpak' && isStremThruPikPakWaitLink(link);
+}
+
 function convertStremThruError(error: StremThruError): DebridError {
   return new DebridError(error.message, {
     statusCode: error.statusCode,
@@ -916,7 +932,7 @@ export class StremThruService
     // Torrent resolve
     const { result } = await DistributedLock.getInstance().withLock(
       buildResolveKey(
-        'st:lock',
+        this.serviceName === 'pikpak' ? 'st:lock:pp-ready-v2' : 'st:lock',
         this.serviceName,
         playbackInfo,
         filename,
@@ -956,7 +972,7 @@ export class StremThruService
   ): Promise<string | undefined> {
     const { hash, metadata } = playbackInfo;
     const cacheKey = buildResolveKey(
-      'st:cache',
+      this.serviceName === 'pikpak' ? 'st:cache:pp-ready-v2' : 'st:cache',
       this.serviceName,
       playbackInfo,
       filename,
@@ -971,7 +987,7 @@ export class StremThruService
         if (!cacheAndPlay) {
           return undefined;
         }
-      } else {
+      } else if (!isPikPakWaitLink(this.serviceName, cachedLink)) {
         return cachedLink;
       }
     }
@@ -1259,6 +1275,11 @@ export class StremThruService
       file.link,
       this.config.clientIp
     );
+    if (isPikPakWaitLink(this.serviceName, playbackLink)) {
+      // Let the player join the server's cold wait. Don't persist an opaque
+      // capability or remove its backing download before it becomes readable.
+      return playbackLink;
+    }
     await StremThruService.playbackLinkCache.set(
       cacheKey,
       playbackLink,

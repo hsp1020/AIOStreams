@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appConfig, constants, createLogger } from '../utils/index.js';
 import type { FileInfo, TitleMetadata } from '../debrid/base.js';
+import { isStremThruPikPakWaitLink } from '../debrid/stremthru.js';
 import {
   featureFiles,
   metadataStore,
@@ -334,7 +335,7 @@ export interface PlaybackPlay {
  * A debrid file is read only where that adds no IP to the account.
  */
 export async function onPlay(play: PlaybackPlay): Promise<void> {
-  if (!probesOn(play.path)) return;
+  if (!probesOn(play.path) || isStremThruPikPakWaitLink(play.resolvedUrl)) return;
   try {
     const engineStream = decodeEngineStreamUrl(play.resolvedUrl);
     if (engineStream) {

@@ -11,6 +11,7 @@ import {
   TitleMetadata,
 } from '../debrid/base.js';
 import { getDebridService } from '../debrid/index.js';
+import { isStremThruPikPakWaitLink } from '../debrid/stremthru.js';
 import {
   metadataStore,
   fileInfoStore,
@@ -200,6 +201,14 @@ export async function resolveExternalTarget(
         throw new Error('external target redirect had no Location header');
       }
       if (isOwnHostRedirect(url, location)) {
+        const from = new URL(url);
+        const to = new URL(location, from);
+        // Only StremThru's native playback routes may return a same-origin
+        // opaque wait capability. Do not follow it from the resolver itself.
+        if (from.origin === to.origin && /^\/stremio\/(store|torz|wrap)\//.test(from.pathname)) {
+          if (isStremThruPikPakWaitLink(to.href)) return to.href;
+          if (to.pathname === '/v0/store/_/static/downloading.mp4') return undefined;
+        }
         throw new Error('external target redirected to an error video');
       }
       logger.debug({ host }, 'external target resolved to off-host redirect');
