@@ -68,6 +68,8 @@ async function buildPlaybackInfo(
       filename,
       fileIndex: fileInfo.fileIndex,
       serviceItemId: fileInfo.serviceItemId,
+      pikpakPartialPath: fileInfo.pikpakPartialPath,
+      pikpakPartialSize: fileInfo.pikpakPartialSize,
     };
   }
   return {

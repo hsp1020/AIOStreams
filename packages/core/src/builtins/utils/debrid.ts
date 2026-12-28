@@ -30,6 +30,7 @@ import {
   hashNzbUrl,
   sentNzbHash,
   parseFileNames,
+  pikpakPartialFiles,
 } from '../../debrid/index.js';
 import { ParsedResult } from '@aiostreams/release-parser';
 import { preprocessTitle, normaliseTitle } from '../../parser/utils.js';
@@ -397,12 +398,21 @@ async function processTorrentsForDebridService(
 
   for (const { torrent, magnetCheckResult, status } of validTorrents) {
     if (turnSpent()) await nextTurn();
-    let file: DebridFile | undefined;
+    const hasPikPakFileState =
+      service.id === 'pikpak' && !!magnetCheckResult?.files?.some(
+        (file) => typeof file.complete === 'boolean'
+      );
+    const eligibleFiles = hasPikPakFileState
+      ? pikpakPartialFiles(magnetCheckResult?.files ?? [], parsedFiles, metadata)
+      : undefined;
+    // Never publish a heuristic fallback for a partial episode or sample.
+    // Incomplete eligible main files can still appear as uncached results.
+    if (eligibleFiles && !eligibleFiles.length) continue;
 
-    file = magnetCheckResult
+    const file: DebridFile | undefined = magnetCheckResult
       ? await selectFileInTorrentOrNZB(
           torrent,
-          magnetCheckResult,
+          eligibleFiles ? { ...magnetCheckResult, files: eligibleFiles } : magnetCheckResult,
           parsedFiles,
           metadata,
           {
@@ -429,9 +439,10 @@ async function processTorrentsForDebridService(
         service: {
           id: service.id,
           // The account lists queued and stalled items too, so it is not proof.
-          cached:
-            (status === 'cached' && file.complete !== false) ||
-            torrent.library === true,
+          cached: hasPikPakFileState
+            ? file.complete === true
+            : (status === 'cached' && file.complete !== false) ||
+              torrent.library === true,
           library: (magnetCheckResult?.library || torrent.library) === true,
         },
       });

@@ -10,6 +10,7 @@ import {
   encryptString,
   getSimpleTextHash,
   usesCapability,
+  fromUrlSafeBase64,
 } from '../../utils/index.js';
 import { config as appConfig } from '../../config/index.js';
 import {
@@ -326,7 +327,34 @@ export class LibraryAddon extends BaseDebridAddon<LibraryAddonConfig> {
     let file: DebridFile | undefined;
     let fileIndex: number | undefined;
 
-    if (fileIdentifier !== 'default') {
+    const exactPikPakFile = serviceId === 'pikpak' && narrowedItemType === 'torrent' &&
+      (item.partial === true || fileIdentifier.startsWith('pp~'));
+    if (exactPikPakFile) {
+      const candidates = (item.files ?? []).filter((candidate) =>
+        !!candidate.path && candidate.size > 0 && !!candidate.link &&
+        (candidate.complete === true ||
+          (!item.partial && item.status === 'downloaded' && candidate.complete !== false))
+      );
+      let matches: DebridFile[] = [];
+      if (fileIdentifier.startsWith('pp~')) {
+        try {
+          const identity = JSON.parse(fromUrlSafeBase64(fileIdentifier.slice(3)));
+          if (Array.isArray(identity) && identity.length === 2 &&
+              typeof identity[0] === 'string' && typeof identity[1] === 'number') {
+            matches = candidates.filter((candidate) =>
+              candidate.path === identity[0] && candidate.size === identity[1]);
+          }
+        } catch {
+          return [];
+        }
+      } else if (fileIdentifier !== 'default') {
+        // Accept old library IDs only when the full filename identifies one child.
+        matches = candidates.filter((candidate) => candidate.name === fileIdentifier);
+      }
+      if (matches.length !== 1) return [];
+      file = matches[0];
+      fileIndex = file.index;
+    } else if (fileIdentifier !== 'default') {
       const parsedIndex = parseInt(fileIdentifier, 10);
       if (!isNaN(parsedIndex)) {
         file = item.files?.find((f: DebridFile) => f.index === parsedIndex);
@@ -338,7 +366,7 @@ export class LibraryAddon extends BaseDebridAddon<LibraryAddonConfig> {
     }
 
     const streams = [
-      createLibraryStream(item, service, narrowedItemType, fileIndex, file),
+      createLibraryStream(item, service, narrowedItemType, fileIndex, file, exactPikPakFile),
     ];
 
     await fileInfoStore()?.flush();

@@ -404,6 +404,13 @@ async function buildDebridStreams(
     const streamsToProcess = originals.length > 0 ? originals : [undefined];
 
     for (const original of streamsToProcess) {
+      // Without metadata, a third-party explicit file index is not a valid
+      // identity for a partial PikPak tree (its file indexes are all -1).
+      if (result.service?.id === 'pikpak' && typeof result.file.complete === 'boolean' &&
+          !metadata && original?.torrent?.fileIdx !== undefined &&
+          original.filename !== result.file.name && original.filename !== result.file.path) {
+        continue;
+      }
       const fileInfo: FileInfo | undefined = result.service
         ? {
             type: 'torrent',
@@ -413,6 +420,14 @@ async function buildDebridStreams(
             private: result.private,
             sources: result.sources,
             index: result.file.index,
+            pikpakPartialPath:
+              result.service.id === 'pikpak' && typeof result.file.complete === 'boolean'
+                ? result.file.path
+                : undefined,
+            pikpakPartialSize:
+              result.service.id === 'pikpak' && typeof result.file.complete === 'boolean'
+                ? result.file.size
+                : undefined,
             fileIndex: metadata ? undefined : original?.torrent?.fileIdx,
             cacheAndPlay:
               userData.cacheAndPlay?.enabled &&
@@ -436,12 +451,14 @@ async function buildDebridStreams(
           result.file.name ?? result.title
         );
       }
+      const hasPikPakFileState =
+        result.service?.id === 'pikpak' && typeof result.file.complete === 'boolean';
       const size =
-        result.file.index === -1 && original?.size !== undefined
+        result.file.index === -1 && !hasPikPakFileState && original?.size !== undefined
           ? original.size
           : result.file.size;
       const folderSize =
-        result.file.index === -1 && original?.folderSize !== undefined
+        result.file.index === -1 && !hasPikPakFileState && original?.folderSize !== undefined
           ? original.folderSize
           : result.size;
       const debridStream: ParsedStream = {

@@ -19,10 +19,12 @@ import {
   parseFileNames,
   selectableFileNames,
   selectableFiles,
+  pikpakPartialFiles,
 } from './utils.js';
 import {
   DebridServiceConfig,
   DebridDownload,
+  DebridFile,
   PlaybackInfo,
   DebridError,
   TorrentDebridService,
@@ -166,10 +168,15 @@ export class StremThruService
 
   private async checkCacheSet(debridDownload: DebridDownload): Promise<void> {
     try {
+      const ttl = appConfig.builtins.debrid.instantAvailabilityCacheTtl;
+      const hasPartialPikPakFiles =
+        this.serviceName === 'pikpak' &&
+        debridDownload.status === 'unknown' &&
+        debridDownload.files?.some((file) => typeof file.complete === 'boolean');
       await StremThruService.checkCache.set(
         this.checkCacheKey(debridDownload.hash!),
         debridDownload,
-        appConfig.builtins.debrid.instantAvailabilityCacheTtl
+        hasPartialPikPakFiles ? Math.min(ttl, 45) : ttl
       );
     } catch (err) {
       logger.error(
@@ -257,6 +264,7 @@ export class StremThruService
         hash: result.data.hash,
         name: result.data.name,
         status: result.data.status,
+        partial: this.serviceName === 'pikpak' && (result.data as typeof result.data & { partial?: unknown }).partial === true ? true : undefined,
         private: result.data.private,
         addedAt: result.data.added_at,
         files: (result.data.files ?? []).map((file) => ({
@@ -265,6 +273,9 @@ export class StremThruService
           link: file.link,
           path: file.path,
           index: file.index,
+          complete: this.serviceName === 'pikpak' &&
+            typeof (file as typeof file & { complete?: unknown }).complete === 'boolean'
+            ? (file as typeof file & { complete: boolean }).complete : undefined,
           videoHash: (file as any).video_hash,
         })),
         size: (result.data.files ?? []).reduce(
@@ -305,7 +316,8 @@ export class StremThruService
         for (const item of libraryItems) {
           if (item.hash && ['failed', 'invalid'].includes(item.status)) {
             failedHashes.add(item.hash.toLowerCase());
-          } else if (item.hash) {
+          } else if (item.hash && (this.serviceName !== 'pikpak' ||
+              item.status === 'downloaded' || item.status === 'cached')) {
             libraryHashes.add(item.hash.toLowerCase());
           }
         }
@@ -365,13 +377,20 @@ export class StremThruService
             item.files.reduce((acc, file) => acc + file.size, 0)
           ),
           files: selectableFiles(item.files).map((file) => {
+            const { complete, path } = file as typeof file & { complete?: unknown; path?: unknown };
             return {
               name: file.name,
               size: file.size,
               index: file.index,
+              path: this.serviceName === 'pikpak' && typeof complete === 'boolean' && typeof path === 'string' ? path : undefined,
               mediaInfo: (file as any).media_info,
               mediaInfoSource: 'stremthru' as const,
               videoHash: (file as any).video_hash,
+              complete:
+                this.serviceName === 'pikpak' &&
+                typeof complete === 'boolean'
+                  ? complete
+                  : undefined,
             };
           }),
         }));
@@ -430,6 +449,7 @@ export class StremThruService
       return {
         id: result.data.id,
         status: result.data.status,
+        partial: this.serviceName === 'pikpak' && (result.data as typeof result.data & { partial?: unknown }).partial === true ? true : undefined,
         hash: result.data.hash,
         private: result.data.private,
         size: result.data.files.reduce((acc, file) => acc + file.size, 0),
@@ -439,6 +459,9 @@ export class StremThruService
           link: file.link,
           path: file.path,
           index: file.index,
+          complete: this.serviceName === 'pikpak' &&
+            typeof (file as typeof file & { complete?: unknown }).complete === 'boolean'
+            ? (file as typeof file & { complete: boolean }).complete : undefined,
         })),
       };
     } catch (error) {
@@ -952,8 +975,12 @@ export class StremThruService
       }
     }
 
-    // Check global failure cache before making any service calls
-    await DebridFailureCache.check(this.serviceName, 'torrent', hash);
+    // A hash-level failure for another episode must not poison a verified
+    // partial file path. Normal torrent resolves keep the existing cache.
+    if (!(this.serviceName === 'pikpak' && playbackInfo.pikpakPartialPath &&
+        playbackInfo.pikpakPartialSize !== undefined && playbackInfo.pikpakPartialSize > 0)) {
+      await DebridFailureCache.check(this.serviceName, 'torrent', hash);
+    }
 
     let magnetDownload: DebridDownload;
     const torrentFile = playbackInfo.serviceItemId
@@ -1002,23 +1029,77 @@ export class StremThruService
       });
     }
 
+    const isPikPak = this.serviceName === 'pikpak';
+    const partialPath = playbackInfo.pikpakPartialPath;
+    const partialSize = playbackInfo.pikpakPartialSize;
+    const hasPartialHint = isPikPak && partialPath !== undefined &&
+      partialSize !== undefined && partialSize > 0;
+    let partialPikPak = isPikPak &&
+      (magnetDownload.partial === true || partialPath !== undefined);
+    let partialFile: DebridFile | undefined;
+    const observePartialPikPak = (download: DebridDownload) => {
+      if (isPikPak && download.partial === true) partialPikPak = true;
+      return partialPikPak;
+    };
+    const isTorrentReady = async (download: DebridDownload) => {
+      observePartialPikPak(download);
+      partialFile = undefined;
+      if (isPikPak && partialPath !== undefined && !hasPartialHint) return false;
+      if (!isPikPak || (!hasPartialHint && download.partial !== true)) {
+        return download.status === 'downloaded';
+      }
+      const complete = (download.files ?? []).filter((file) =>
+        !!file.link && !!file.path && !!file.name && file.size > 0 &&
+        (file.complete === true ||
+          (download.partial !== true && download.status === 'downloaded' && file.complete !== false))
+      );
+      if (hasPartialHint) {
+        const matches = complete.filter((file) =>
+          file.path === partialPath && file.size === partialSize
+        );
+        if (matches.length === 1) partialFile = matches[0];
+      } else if (metadata) {
+        // Old or owned playback targets may lack path hints. Reuse the existing
+        // selector, restricted to actual complete, episode-confirmed feature files.
+        const parsedFiles = await parseFileNames(
+          selectableFileNames(download.name ?? '', complete)
+        );
+        const candidates = pikpakPartialFiles(complete, parsedFiles, metadata);
+        if (candidates.length) {
+          partialFile = await selectFileInTorrentOrNZB(
+            { type: 'torrent', hash, title: download.name ?? playbackInfo.title,
+              size: download.size ?? 0, sources: playbackInfo.sources, private: playbackInfo.private },
+            { ...download, files: candidates },
+            parsedFiles, metadata, {}
+          );
+        }
+      } else {
+        // Explicit library selections without current metadata must match one
+        // exact filename. Never fall back to the first or largest child.
+        const matches = complete.filter((file) => file.name === filename);
+        if (matches.length === 1) partialFile = matches[0];
+      }
+      return !!partialFile;
+    };
+
     // If this attempt loses a parallel failover race, drop the magnet we just
     // added. Skipped for items resolved from an existing library entry
     // (serviceItemId) and for private torrents (seeding obligations).
-    if (!playbackInfo.serviceItemId) {
+    if (!playbackInfo.serviceItemId && !observePartialPikPak(magnetDownload) &&
+        (!isPikPak || magnetDownload.status === 'downloaded')) {
       removeDownloadOnAbort(
         signal,
         {
           id: magnetDownload.id,
           private: magnetDownload.private ?? playbackInfo.private,
         },
-        (id) => this.removeMagnet(id),
+        (id) => partialPikPak ? Promise.resolve() : this.removeMagnet(id),
         (m) => logger.warn(m)
       );
     }
 
-    if (magnetDownload.status !== 'downloaded') {
-      StremThruService.playbackLinkCache.set(cacheKey, null, 60);
+    if (!(await isTorrentReady(magnetDownload))) {
+      if (!partialPikPak) StremThruService.playbackLinkCache.set(cacheKey, null, 60);
       if (!cacheAndPlay) {
         return undefined;
       }
@@ -1037,10 +1118,9 @@ export class StremThruService
           });
         }
         await new Promise((resolve) => setTimeout(resolve, pollingInterval));
-        const list = await this.listMagnets();
-        const magnetDownloadInList = list.find(
-          (magnet) => magnet.hash === hash
-        );
+        const magnetDownloadInList = isPikPak && magnetDownload.id !== undefined
+          ? await this.getMagnet(String(magnetDownload.id))
+          : (await this.listMagnets()).find((magnet) => magnet.hash === hash);
         if (!magnetDownloadInList) {
           logger.warn(`Failed to find ${hash} in list`);
         } else {
@@ -1048,7 +1128,7 @@ export class StremThruService
             attempt: i + 1,
             status: magnetDownloadInList.status,
           });
-          if (magnetDownloadInList.status === 'downloaded') {
+          if (await isTorrentReady(magnetDownloadInList)) {
             magnetDownload = magnetDownloadInList;
             break;
           }
@@ -1063,17 +1143,19 @@ export class StremThruService
                 body: magnetDownloadInList,
               }
             );
-            DebridFailureCache.mark(
-              this.serviceName,
-              'torrent',
-              hash,
-              err
-            ).catch(() => {});
+            if (!observePartialPikPak(magnetDownloadInList)) {
+              DebridFailureCache.mark(
+                this.serviceName,
+                'torrent',
+                hash,
+                err
+              ).catch(() => {});
+            }
             throw err;
           }
         }
       }
-      if (magnetDownload.status !== 'downloaded') {
+      if (!(await isTorrentReady(magnetDownload))) {
         throw new DebridError(`Timed out waiting for magnet to download`, {
           statusCode: 408,
           statusText: `Timed out waiting for magnet to download`,
@@ -1098,7 +1180,9 @@ export class StremThruService
       | { name?: string; link?: string; size: number; index?: number }
       | undefined;
 
-    if (playbackInfo.fileIndex !== undefined) {
+    if (partialFile) {
+      file = partialFile;
+    } else if (playbackInfo.fileIndex !== undefined) {
       file = magnetDownload.files.find(
         (f) => f.index === playbackInfo.fileIndex
       );
@@ -1177,7 +1261,7 @@ export class StremThruService
       true
     );
 
-    if (autoRemoveDownloads && magnetDownload.id && !magnetDownload.private) {
+    if (autoRemoveDownloads && magnetDownload.id && !magnetDownload.private && !observePartialPikPak(magnetDownload)) {
       this.removeMagnet(magnetDownload.id.toString()).catch((err) => {
         logger.warn(
           `Failed to cleanup magnet ${magnetDownload.id} after resolve: ${err.message}`

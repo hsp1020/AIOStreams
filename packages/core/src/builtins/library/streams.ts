@@ -18,7 +18,8 @@ export function createLibraryStream(
   service: { id: BuiltinServiceId; credential: string },
   itemType: 'torrent' | 'usenet',
   fileIndex: number | undefined,
-  file: DebridFile | undefined
+  file: DebridFile | undefined,
+  exactPikPakFile = false
 ): Stream {
   const serviceMeta = constants.SERVICE_DETAILS[service.id];
   const encryptedStoreAuth =
@@ -36,6 +37,8 @@ export function createLibraryStream(
           sources: [],
           serviceItemId: item.id.toString(),
           fileIndex,
+          pikpakPartialPath: exactPikPakFile ? file?.path : undefined,
+          pikpakPartialSize: exactPikPakFile ? file?.size : undefined,
           cacheAndPlay: false,
           autoRemoveDownloads: false,
         }

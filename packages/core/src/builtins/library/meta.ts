@@ -2,6 +2,7 @@ import {
   BuiltinServiceId,
   constants,
   createLogger,
+  toUrlSafeBase64,
 } from '../../utils/index.js';
 import {
   DebridDownload,
@@ -160,10 +161,12 @@ function buildVideos(
 ): Meta['videos'] & object {
   const files = item.files ?? [];
   const videoFiles = files.filter(
-    (file) => isVideoFile(file) && file.name && file.size > 0
+    (file) => isVideoFile(file) && file.name && file.size > 0 &&
+      (!item.partial || (file.complete === true && !!file.path))
   );
 
   if (videoFiles.length === 0) {
+    if (item.partial) return [];
     return [
       {
         id: `${metaId}:default`,
@@ -180,7 +183,9 @@ function buildVideos(
       (parsed.releaseTypes?.length ?? 0) > 0;
 
     const fileId =
-      file.index !== undefined && file.index !== -1
+      item.partial && file.path
+        ? `pp~${toUrlSafeBase64(JSON.stringify([file.path, file.size]))}`
+        : file.index !== undefined && file.index !== -1
         ? file.index
         : (file.id ?? file.name);
 

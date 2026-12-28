@@ -834,6 +834,14 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
             private: torrentOrNzb.private,
             sources: torrentOrNzb.sources,
             index: torrentOrNzb.file.index,
+            pikpakPartialPath:
+              torrentOrNzb.service.id === 'pikpak' && typeof torrentOrNzb.file.complete === 'boolean'
+                ? torrentOrNzb.file.path
+                : undefined,
+            pikpakPartialSize:
+              torrentOrNzb.service.id === 'pikpak' && typeof torrentOrNzb.file.complete === 'boolean'
+                ? torrentOrNzb.file.size
+                : undefined,
             cacheAndPlay:
               this.userData.cacheAndPlay?.enabled &&
               this.userData.cacheAndPlay?.streamTypes?.includes('torrent'),

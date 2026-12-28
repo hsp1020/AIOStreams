@@ -192,6 +192,8 @@ export type DebridFile = z.infer<typeof DebridFileSchema>;
 export interface DebridDownload {
   id: string | number;
   library?: boolean;
+  /** PikPak has materialized only some files of an active torrent task. */
+  partial?: boolean;
   hash?: string;
   name?: string;
   private?: boolean;
@@ -251,6 +253,8 @@ const BaseFileInfoSchema = z.object({
 });
 
 const TorrentInfoSchema = BaseFileInfoSchema.extend({
+  pikpakPartialPath: z.string().optional(),
+  pikpakPartialSize: z.number().optional(),
   downloadUrl: z.string().optional(),
   hash: z.string().optional(),
   guid: z.string().optional(),

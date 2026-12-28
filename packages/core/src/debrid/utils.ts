@@ -207,6 +207,12 @@ export function buildResolveKey(
     airDates?.[0] ?? '-',
     filename ?? '-',
   ];
+  if (serviceName === 'pikpak' && playbackInfo.type === 'torrent' &&
+      playbackInfo.pikpakPartialPath !== undefined) {
+    parts.push(getSimpleTextHash(JSON.stringify([
+      playbackInfo.pikpakPartialPath, playbackInfo.pikpakPartialSize,
+    ])));
+  }
   if (flags !== undefined) {
     parts.push(String(flags.cacheAndPlay ?? '-'));
     parts.push(String(flags.autoRemoveDownloads ?? '-'));
@@ -474,6 +480,26 @@ export function featureFiles<T extends DebridFile & { streamable?: boolean }>(
   );
   const largest = videos.reduce((max, file) => Math.max(max, file.size), 0);
   return videos.filter((file) => file.size >= largest * FEATURE_MIN_SHARE);
+}
+
+/** Partial file selection must use actual file metadata, not pack-title fallbacks. */
+export function pikpakPartialFiles(
+  files: DebridFile[],
+  parsedFiles: Map<string, ParsedResult>,
+  metadata?: TitleMetadata
+): DebridFile[] {
+  return featureFiles(files).filter((file) => {
+    if (!file.path || file.size <= 0 || typeof file.complete !== 'boolean') return false;
+    const needsEpisode = metadata?.episode !== undefined ||
+      metadata?.absoluteEpisode !== undefined || metadata?.isDateBased;
+    if (!needsEpisode) return true;
+    const parsed = parsedFiles.get(file.name ?? '');
+    return !!parsed &&
+      !isSeasonWrong(parsed, metadata) &&
+      !isEpisodeWrong(parsed, metadata) &&
+      !!((parsed.date && metadata?.airDates?.includes(parsed.date)) ||
+        (parsed.episodes?.length && metadata?.episode !== undefined));
+  });
 }
 
 /** Keeps one file when none are selectable, so nothing is still selected. */
