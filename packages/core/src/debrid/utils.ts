@@ -452,6 +452,143 @@ export function selectableFileNames(
   return names;
 }
 
+
+/** Add localized episode evidence only for actual PikPak playback files.
+ * The shared parser's scored properties, dates and normal SxxEyy coordinates
+ * remain unchanged; neither the folder/pack title nor the public search parser
+ * is used as extra episode evidence.
+ */
+export async function parsePikPakPlaybackFileNames(
+  title: string,
+  files: DebridFile[],
+  metadata?: TitleMetadata
+): Promise<Map<string, ParsedResult>> {
+  const parsed = await parseFileNames(selectableFileNames(title, files));
+  return mapPikPakActualFileEpisodes(title, files, parsed, metadata);
+}
+
+/** Reuse actual filename mapping for verified partial file availability. */
+export function mapPikPakActualFileEpisodes(
+  title: string,
+  files: DebridFile[],
+  parsed: Map<string, ParsedResult>,
+  metadata?: TitleMetadata
+): Map<string, ParsedResult> {
+  if (metadata?.episode === undefined && metadata?.absoluteEpisode === undefined &&
+      !metadata?.isDateBased) return parsed;
+
+  let mapped: Map<string, ParsedResult> | undefined;
+  for (const file of files) {
+    const name = file.name;
+    if (!name || isNotVideoFile(file)) continue;
+    const existing = parsed.get(name);
+    if (!existing) continue;
+    // Restrict evidence to the individual filename even if a provider gives
+    // a slash-separated name. Full-series markers are counts, not episodes.
+    const raw = (name.split(/[\\/]/).pop() ?? name).normalize('NFKC');
+    if (!/[화회부集话話季]|시즌|シーズン|에피소드/u.test(raw)) continue;
+    let local = raw.replace(/(?:총|全|共)\s*\d{1,4}\s*(?:부작|화(?!질)|회|부(?!작)|集|话|話)|(?<!\d)\d{1,4}\s*부작/gu, '');
+    const episodes = new Set<number>();
+    const parts = new Set<number>();
+    const seasons = new Set<number>();
+    const positive = (value: string, output: Set<number>) => {
+      const n = Number(value);
+      if (Number.isInteger(n) && n > 0 && n <= 9999) output.add(n);
+    };
+    const range = (first: string, last: string, output: Set<number>) => {
+      const a = Number(first), b = Number(last);
+      if (a < 1 || b < a || b > 9999) return;
+      output.add(a);
+      output.add(b);
+      // Retain compact evidence and all existing numbering coordinates.
+      for (const n of [metadata?.episode, metadata?.absoluteEpisode,
+        metadata?.relativeAbsoluteEpisode, metadata?.tvdbEpisode]) {
+        if (n !== undefined && n >= a && n <= b) output.add(n);
+      }
+    };
+
+    // A localized season + prefix episode label is unambiguous:
+    // "시즌 2 회 3" means S02E03, not E02.
+    local = local.replace(/(?:시즌|シーズン)[ ._-]*(\d{1,2})[ ._-]*([화회부])[ ._-]*(\d{1,4})(?!\d)/gu,
+      (_, season: string, label: string, episode: string) => {
+        positive(season, seasons);
+        positive(episode, label === '부' ? parts : episodes);
+        return ' ';
+      });
+    for (const m of local.matchAll(/(?:시즌|シーズン)[ ._-]*(\d{1,2})(?!\d)/gu)) {
+      positive(m[1], seasons);
+    }
+    // Chinese season ordinals use the same 1..99 notation as Jackett.
+    const chineseDigits = '零一二三四五六七八九';
+    for (const m of local.matchAll(/第\s*(\d{1,2}|[一二三四五六七八九十]{1,3})\s*季/gu)) {
+      const text = m[1];
+      if (/^\d+$/.test(text)) {
+        positive(text, seasons);
+      } else {
+        const [tens, units] = text.split('十');
+        const value = text.includes('十')
+          ? (tens ? chineseDigits.indexOf(tens) : 1) * 10 + (units ? chineseDigits.indexOf(units) : 0)
+          : chineseDigits.indexOf(text);
+        if (value > 0) seasons.add(value);
+      }
+    }
+    // Remove season tokens before suffix parsing so the season number cannot
+    // be mistaken for the next episode prefix.
+    local = local.replace(/(?:시즌|シーズン)[ ._-]*\d{1,2}(?!\d)|第\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*季/gu, ' ');
+    local = local.replace(/에피소드[ ._-]*(\d{1,4})(?!\d)/gu, (_, n: string) => {
+      positive(n, episodes);
+      return ' ';
+    });
+    local = local.replace(/(?<!\d)(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|集|话|話)?\s*[-~–—]\s*(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|集|话|話)/gu,
+      (_, a: string, firstLabel: string | undefined, b: string, lastLabel: string) => {
+        range(a, b, (!firstLabel || firstLabel === '부') && lastLabel === '부' ? parts : episodes);
+        return ' ';
+      });
+    for (const m of local.matchAll(/(?<!\d)(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|集|话|話)/gu)) {
+      positive(m[1], m[2] === '부' ? parts : episodes);
+    }
+
+    // Standard episode notation keeps the parser's result. A separate localized
+    // part number ("1회 2부") is not a second episode.
+    const explicitStandard = /(?:^|[^A-Za-z0-9])(?:S\d{1,2}[ ._-]*)?E(?:P(?:ISODES?)?)?[ ._-]*\d{1,4}(?![A-Za-z0-9])|(?:^|[^A-Za-z0-9])\d{1,2}[xх]\d{1,4}(?![A-Za-z0-9])/iu.test(raw);
+    const localized = episodes.size ? episodes : parts;
+    const coordinates = [metadata?.episode, metadata?.absoluteEpisode,
+      metadata?.relativeAbsoluteEpisode, metadata?.tvdbEpisode];
+    const existingMatches = (existing.episodes ?? []).filter((n) =>
+      coordinates.includes(n));
+    const alreadyValid = existingMatches.length > 0 &&
+      !isSeasonWrong(existing, metadata) && !isEpisodeWrong(existing, metadata);
+    // Preserve an existing valid coordinate even if a localized alias uses
+    // a different number. The exception is a bare part token mistaken for an
+    // episode when a primary label is present (e.g. "1회 2부").
+    const onlyPartMatch = episodes.size > 0 && parts.size > 0 &&
+      existingMatches.every((n) => parts.has(n) && !episodes.has(n));
+    const addEpisodes = localized.size > 0 &&
+      !(explicitStandard && existing.episodes?.length) &&
+      !(alreadyValid && !onlyPartMatch);
+    const addSeasons = seasons.size > 0 && !existing.seasons?.length;
+    if (addEpisodes || addSeasons) {
+      // Parsed results are cached and shared across other requests. Clone only
+      // this playback's entry; never mutate the cached result or its arrays.
+      if (!mapped) {
+        // Avoid copying an entire request's file map for each partial pack.
+        // Only its own files and title are consumed by the existing selector.
+        mapped = new Map();
+        for (const key of selectableFileNames(title, files)) {
+          const value = parsed.get(key);
+          if (value) mapped.set(key, value);
+        }
+      }
+      mapped.set(name, {
+        ...existing,
+        ...(addEpisodes ? { episodes: [...localized] } : {}),
+        ...(addSeasons ? { seasons: [...seasons] } : {}),
+      });
+    }
+  }
+  return mapped ?? parsed;
+}
+
 function isSampleName(name: string | undefined): boolean {
   const lower = name?.toLowerCase();
   return (

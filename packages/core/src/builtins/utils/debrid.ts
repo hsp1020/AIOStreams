@@ -31,6 +31,7 @@ import {
   sentNzbHash,
   parseFileNames,
   pikpakPartialFiles,
+  mapPikPakActualFileEpisodes,
 } from '../../debrid/index.js';
 import { ParsedResult } from '@aiostreams/release-parser';
 import { preprocessTitle, normaliseTitle } from '../../parser/utils.js';
@@ -409,8 +410,14 @@ async function processTorrentsForDebridService(
       service.id === 'pikpak' && !!magnetCheckResult?.files?.some(
         (file) => typeof file.complete === 'boolean'
       );
+    const partialFileNames = hasPikPakFileState
+      ? mapPikPakActualFileEpisodes(
+          torrent.title ?? magnetCheckResult?.name ?? '',
+          magnetCheckResult?.files ?? [], parsedFiles, metadata
+        )
+      : parsedFiles;
     const eligibleFiles = hasPikPakFileState
-      ? pikpakPartialFiles(magnetCheckResult?.files ?? [], parsedFiles, metadata)
+      ? pikpakPartialFiles(magnetCheckResult?.files ?? [], partialFileNames, metadata)
       : undefined;
     // Never publish a heuristic fallback for a partial episode or sample.
     // Incomplete eligible main files can still appear as uncached results.
@@ -420,7 +427,7 @@ async function processTorrentsForDebridService(
       ? await selectFileInTorrentOrNZB(
           torrent,
           eligibleFiles ? { ...magnetCheckResult, files: eligibleFiles } : magnetCheckResult,
-          parsedFiles,
+          partialFileNames,
           metadata,
           {
             useLevenshteinMatching: false,

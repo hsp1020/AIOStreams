@@ -17,6 +17,7 @@ import {
   buildResolveKey,
   removeDownloadOnAbort,
   parseFileNames,
+  parsePikPakPlaybackFileNames,
   selectableFileNames,
   selectableFiles,
   pikpakPartialFiles,
@@ -1061,8 +1062,8 @@ export class StremThruService
       } else if (metadata) {
         // Old or owned playback targets may lack path hints. Reuse the existing
         // selector, restricted to actual complete, episode-confirmed feature files.
-        const parsedFiles = await parseFileNames(
-          selectableFileNames(download.name ?? '', complete)
+        const parsedFiles = await parsePikPakPlaybackFileNames(
+          download.name ?? '', complete, metadata
         );
         const candidates = pikpakPartialFiles(complete, parsedFiles, metadata);
         if (candidates.length) {
@@ -1215,9 +1216,13 @@ export class StremThruService
         private: playbackInfo.private,
       };
 
-      const parsedFiles = await parseFileNames(
-        selectableFileNames(magnetDownload.name ?? '', magnetDownload.files)
-      );
+      const parsedFiles = isPikPak
+        ? await parsePikPakPlaybackFileNames(
+            magnetDownload.name ?? '', magnetDownload.files, metadata
+          )
+        : await parseFileNames(
+            selectableFileNames(magnetDownload.name ?? '', magnetDownload.files)
+          );
 
       file = await selectFileInTorrentOrNZB(
         torrent,
