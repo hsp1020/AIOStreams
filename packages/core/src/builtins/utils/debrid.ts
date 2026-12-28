@@ -120,7 +120,8 @@ export async function processTorrents(
   metadata?: Metadata,
   clientIp?: string,
   checkOwned: boolean = true,
-  skipTitleSeasonEpisodeHashes?: ReadonlySet<string>
+  skipTitleSeasonEpisodeHashes?: ReadonlySet<string>,
+  pikpakActualMetadata?: Metadata
 ): Promise<{
   results: TorrentWithSelectedFile[];
   errors: { serviceId: BuiltinServiceId; error: Error }[];
@@ -158,7 +159,8 @@ export async function processTorrents(
         clientIp,
         checkOwned,
         parsedTitlesMap,
-        skipTitleSeasonEpisodeHashes
+        skipTitleSeasonEpisodeHashes,
+        service.id === 'pikpak' ? pikpakActualMetadata : undefined
       );
       return { serviceId: service.id, ...serviceResult, error: null };
     } catch (error) {
@@ -234,7 +236,8 @@ async function processTorrentsForDebridService(
   clientIp: string | undefined,
   checkOwned: boolean,
   parsedTitlesMap: Map<string, ParsedResult>,
-  skipTitleSeasonEpisodeHashes?: ReadonlySet<string>
+  skipTitleSeasonEpisodeHashes?: ReadonlySet<string>,
+  pikpakActualMetadata?: Metadata
 ): Promise<{
   results: TorrentWithSelectedFile[];
   magnetCheckMs: number;
@@ -404,6 +407,9 @@ async function processTorrentsForDebridService(
     totalFileStrings: allFileStrings.length,
   });
 
+  // Service Wrap's enriched coordinates apply only to actual PikPak files.
+  // Torrent title validation above and every other service retain their metadata.
+  const fileMetadata = service.id === 'pikpak' ? pikpakActualMetadata ?? metadata : metadata;
   for (const { torrent, magnetCheckResult, status } of validTorrents) {
     if (turnSpent()) await nextTurn();
     const hasPikPakFileState =
@@ -413,11 +419,11 @@ async function processTorrentsForDebridService(
     const actualFileNames = service.id === 'pikpak'
       ? mapPikPakActualFileEpisodes(
           torrent.title ?? magnetCheckResult?.name ?? '',
-          magnetCheckResult?.files ?? [], parsedFiles, metadata
+          magnetCheckResult?.files ?? [], parsedFiles, fileMetadata
         )
       : parsedFiles;
     const eligibleFiles = hasPikPakFileState
-      ? pikpakPartialFiles(magnetCheckResult?.files ?? [], actualFileNames, metadata)
+      ? pikpakPartialFiles(magnetCheckResult?.files ?? [], actualFileNames, fileMetadata)
       : undefined;
     // Never publish a heuristic fallback for a partial episode or sample.
     // Incomplete eligible main files can still appear as uncached results.
@@ -428,7 +434,7 @@ async function processTorrentsForDebridService(
           torrent,
           eligibleFiles ? { ...magnetCheckResult, files: eligibleFiles } : magnetCheckResult,
           actualFileNames,
-          metadata,
+          fileMetadata,
           {
             useLevenshteinMatching: false,
             skipSeasonEpisodeCheck: torrent.confirmed,

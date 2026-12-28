@@ -467,6 +467,55 @@ export async function parsePikPakPlaybackFileNames(
   return mapPikPakActualFileEpisodes(title, files, parsed, metadata);
 }
 
+/** Exact title anchors for unlabelled episode filenames; never use a fuzzy
+ * search-title match or a folder/pack title as episode evidence.
+ */
+function pikpakFilenameKey(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/[\s._\-–—]+/gu, ' ').trim();
+}
+
+function pikpakFilenameStem(name: string): string {
+  const basename = (name.split(/[\\/]/).pop() ?? name).normalize('NFKC');
+  const dot = basename.lastIndexOf('.');
+  return dot >= 0 && VIDEO_FILE_EXTENSIONS.includes(basename.slice(dot).toLowerCase())
+    ? basename.slice(0, dot) : basename;
+}
+
+// Technical suffixes are evidence of a release profile, never episode numbers.
+const PIKPAK_RELEASE_SUFFIX = /^(?:(?:\d{3,4}[pi]|(?:x|h)?26[456]|[0-9]{1,2}bit|hevc|avc|av1|xvid|divx|hdr10\+?|hdr|dv|sdr|web(?: dl|rip)?|blu ?ray|bdrip|hdtv|dvdrip|remux|aac|dts|flac|ddp)(?: |$))+$/iu;
+const PIKPAK_TECHNICAL_NUMBERS = new Set([264, 265, 266, 360, 480, 540, 576, 720, 900, 1080, 1440, 2160, 4320]);
+
+function pikpakBareEpisode(value: string): number | undefined {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 9999 ? n : undefined;
+}
+
+function pikpakAmbiguousBareNumber(n: number, metadata?: TitleMetadata): boolean {
+  return n === metadata?.year || n === metadata?.seasonYear ||
+    (n >= 1800 && n <= 2199) || PIKPAK_TECHNICAL_NUMBERS.has(n);
+}
+
+/** Convert conventional Chinese episode ordinals (四, 二十四, 一百零四)
+ * only behind an explicit 第...集/话/話 marker.
+ */
+function pikpakHanNumber(value: string): number | undefined {
+  const digits = '零一二三四五六七八九';
+  const text = value.replace(/[两兩]/gu, '二').replace(/〇/gu, '零');
+  if (/^[一二三四五六七八九]$/u.test(text)) return digits.indexOf(text);
+  if (!/^(?:[一二三四五六七八九]千)?(?:零?[一二三四五六七八九]百)?(?:零?[一二三四五六七八九]?十)?(?:零?[一二三四五六七八九])?$/u.test(text)) return undefined;
+  let result = 0, digit = 0;
+  for (const c of text) {
+    const n = digits.indexOf(c);
+    if (n >= 0) digit = n;
+    else {
+      const unit = c === '千' ? 1000 : c === '百' ? 100 : 10;
+      result += (digit || 1) * unit;
+      digit = 0;
+    }
+  }
+  return result + digit || undefined;
+}
+
 /** Reuse actual filename mapping for verified partial file availability. */
 export function mapPikPakActualFileEpisodes(
   title: string,
@@ -477,6 +526,73 @@ export function mapPikPakActualFileEpisodes(
   if (metadata?.episode === undefined && metadata?.absoluteEpisode === undefined &&
       !metadata?.isDateBased) return parsed;
 
+  // Bare numbers must be anchored by exact known title text and a safe
+  // filename boundary. When additional material follows the number, require
+  // sibling evidence for the same naming pattern before inferring anything.
+  const knownTitles = [...new Set((metadata?.titles ?? []).map(pikpakFilenameKey))]
+    .filter(Boolean).sort((a, b) => b.length - a.length);
+  const titlePrefixes = new Map(knownTitles.map((key) => [
+    key,
+    new RegExp('^' + key.split(' ').map((part) =>
+      part.replace(/[.*+?^$()|[\]\\]/g, '\\$&')).join('[\\s._\\-–—]+') +
+      '(?=$|[\\s._\\-–—])', 'iu'),
+  ]));
+  const actualTitlePrefixes = new Map<string, RegExp>();
+  const bare = new Map<string, { episode: number; pattern?: string }>();
+  const ambiguousBare = new Set<string>();
+  const ordinals = new Map<string, number>();
+  const sequences = new Map<string, Set<number>>();
+  for (const file of files) {
+    if (!file.name || isNotVideoFile(file) || isSampleName(file.name) ||
+        isCreditlessName(file.name)) continue;
+    const stem = pikpakFilenameKey(pikpakFilenameStem(file.name));
+    const knownTitle = knownTitles.find((candidate) =>
+      stem === candidate || stem.startsWith(candidate + ' '));
+    // Consume the longest title first, including any numeric title component.
+    const remainder = knownTitle ? stem.slice(knownTitle.length).trim() : stem;
+    if (knownTitle) actualTitlePrefixes.set(file.name, titlePrefixes.get(knownTitle)!);
+    if (!remainder) continue;
+    // "04 of 24"/"04 из 24" describes one actual file, not episodes 1..4.
+    // A leading known title or a standalone ordinal is required.
+    const ordinal = remainder.match(/^(?:\[(\d{1,4}) (?:of|из) (\d{1,4})\]|(\d{1,4}) (?:of|из) (\d{1,4}))(?=$| )/iu);
+    if (ordinal) {
+      const n = Number(ordinal[1] ?? ordinal[3]);
+      const total = Number(ordinal[2] ?? ordinal[4]);
+      const trailing = remainder.slice(ordinal[0].length).trim();
+      if (n > 0 && n <= total && total <= 9999 &&
+          (!trailing || (knownTitle && PIKPAK_RELEASE_SUFFIX.test(trailing)))) {
+        ordinals.set(file.name, n);
+      }
+      continue;
+    }
+    if (!knownTitle) continue;
+    const marker = remainder.match(/^(?:\[(\d{1,4})(?:v\d{1,2})?\]|(\d{1,4})(?:v\d{1,2})?)(?=$| )/u);
+    if (!marker) continue;
+    const n = pikpakBareEpisode(marker[1] ?? marker[2]);
+    if (n === undefined) continue;
+    const trailing = remainder.slice(marker[0].length).trim();
+    // A sibling pattern is meaningful only when any leftover tokens describe
+    // release properties, not another episode, date, disc or arbitrary title.
+    const existing = parsed.get(file.name);
+    if (!existing || existing.date || existing.seasons?.length ||
+        (trailing && !PIKPAK_RELEASE_SUFFIX.test(trailing))) continue;
+    // A directory is only a grouping boundary; it never contributes a
+    // season or episode number. Do not combine siblings across season folders.
+    const directory = (file.path ?? file.name).replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+    const pattern = JSON.stringify([directory, knownTitle, trailing]);
+    // A bare value that resembles a year, resolution or codec number can
+    // still be a real absolute episode. Require corroborating neighbors,
+    // including for terminal values, rather than forbidding those numbers.
+    const needsSibling = !!trailing || pikpakAmbiguousBareNumber(n, metadata);
+    const requiredPattern = needsSibling ? pattern : undefined;
+    const previous = bare.get(file.name);
+    if (previous && previous.pattern !== requiredPattern) ambiguousBare.add(file.name);
+    bare.set(file.name, { episode: n, pattern: requiredPattern });
+    const numbers = sequences.get(pattern) ?? new Set<number>();
+    numbers.add(n);
+    sequences.set(pattern, numbers);
+  }
+
   let mapped: Map<string, ParsedResult> | undefined;
   for (const file of files) {
     const name = file.name;
@@ -486,8 +602,17 @@ export function mapPikPakActualFileEpisodes(
     // Restrict evidence to the individual filename even if a provider gives
     // a slash-separated name. Full-series markers are counts, not episodes.
     const raw = (name.split(/[\\/]/).pop() ?? name).normalize('NFKC');
-    if (!/[화회부集话話季]|시즌|シーズン|에피소드/u.test(raw)) continue;
-    let local = raw.replace(/(?:총|全|共)\s*\d{1,4}\s*(?:부작|화(?!질)|회|부(?!작)|集|话|話)|(?<!\d)\d{1,4}\s*부작/gu, '');
+    const singleOrdinal = ordinals.get(name);
+    const candidate = ambiguousBare.has(name) ? undefined : bare.get(name);
+    const siblings = candidate?.pattern ? sequences.get(candidate.pattern) : undefined;
+    const inferred = candidate && (!candidate.pattern ||
+      siblings?.has(candidate.episode - 1) || siblings?.has(candidate.episode + 1) ||
+      siblings?.has(candidate.episode - 2) || siblings?.has(candidate.episode + 2))
+      ? candidate.episode : undefined;
+    if (singleOrdinal === undefined && inferred === undefined &&
+        !/[화회부편集话話季기]|시즌|シーズン|에피소드/u.test(raw)) continue;
+    const prefix = actualTitlePrefixes.get(name);
+    let local = (prefix ? raw.replace(prefix, '') : raw).replace(/(?:총|全|共)\s*\d{1,4}\s*(?:부작|화(?!질)|회|부(?!작)|편(?![\p{L}\p{N}])|集|话|話)|(?<!\d)\d{1,4}\s*부작/gu, '');
     const episodes = new Set<number>();
     const parts = new Set<number>();
     const seasons = new Set<number>();
@@ -509,13 +634,17 @@ export function mapPikPakActualFileEpisodes(
 
     // A localized season + prefix episode label is unambiguous:
     // "시즌 2 회 3" means S02E03, not E02.
-    local = local.replace(/(?:시즌|シーズン)[ ._-]*(\d{1,2})[ ._-]*([화회부])[ ._-]*(\d{1,4})(?!\d)/gu,
+    local = local.replace(/(?:시즌|シーズン)[ ._-]*(\d{1,2})[ ._-]*([화회부편])[ ._-]*(\d{1,4})(?!\d)/gu,
       (_, season: string, label: string, episode: string) => {
         positive(season, seasons);
         positive(episode, label === '부' ? parts : episodes);
         return ' ';
       });
     for (const m of local.matchAll(/(?:시즌|シーズン)[ ._-]*(\d{1,2})(?!\d)/gu)) {
+      positive(m[1], seasons);
+    }
+    // Korean ordinal seasons, e.g. "2기 04화".
+    for (const m of local.matchAll(/(?<![\p{L}\p{N}])(?:제)?\s*(\d{1,2})\s*기(?=$|[ ._-]|\d)/gu)) {
       positive(m[1], seasons);
     }
     // Chinese season ordinals use the same 1..99 notation as Jackett.
@@ -534,20 +663,24 @@ export function mapPikPakActualFileEpisodes(
     }
     // Remove season tokens before suffix parsing so the season number cannot
     // be mistaken for the next episode prefix.
-    local = local.replace(/(?:시즌|シーズン)[ ._-]*\d{1,2}(?!\d)|第\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*季/gu, ' ');
+    local = local.replace(/(?:시즌|シーズン)[ ._-]*\d{1,2}(?!\d)|第\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*季|(?<![\p{L}\p{N}])(?:제)?\s*\d{1,2}\s*기(?=$|[ ._-]|\d)/gu, ' ');
     local = local.replace(/에피소드[ ._-]*(\d{1,4})(?!\d)/gu, (_, n: string) => {
       positive(n, episodes);
       return ' ';
     });
-    local = local.replace(/(?<!\d)(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|集|话|話)?\s*[-~–—]\s*(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|集|话|話)/gu,
+    local = local.replace(/(?<!\d)(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|편(?![\p{L}\p{N}])|集|话|話)?\s*[-~–—]\s*(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|편(?![\p{L}\p{N}])|集|话|話)/gu,
       (_, a: string, firstLabel: string | undefined, b: string, lastLabel: string) => {
         range(a, b, (!firstLabel || firstLabel === '부') && lastLabel === '부' ? parts : episodes);
         return ' ';
       });
-    for (const m of local.matchAll(/(?<!\d)(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|集|话|話)/gu)) {
+    for (const m of local.matchAll(/(?<!\d)(?:제|第)?\s*(\d{1,4})\s*(화(?!질)|회|부(?!작)|편(?![\p{L}\p{N}])|集|话|話)/gu)) {
       positive(m[1], m[2] === '부' ? parts : episodes);
     }
 
+    for (const m of local.matchAll(/第\s*([零〇一二两兩三四五六七八九十百千]{1,9})\s*(?:集|话|話)/gu)) {
+      const n = pikpakHanNumber(m[1]);
+      if (n !== undefined && n <= 9999) episodes.add(n);
+    }
     // Standard episode notation keeps the parser's result. A separate localized
     // part number ("1회 2부") is not a second episode.
     const explicitStandard = /(?:^|[^A-Za-z0-9])(?:S\d{1,2}[ ._-]*)?E(?:P(?:ISODES?)?)?[ ._-]*\d{1,4}(?![A-Za-z0-9])|(?:^|[^A-Za-z0-9])\d{1,2}[xх]\d{1,4}(?![A-Za-z0-9])/iu.test(raw);
@@ -563,9 +696,13 @@ export function mapPikPakActualFileEpisodes(
     // episode when a primary label is present (e.g. "1회 2부").
     const onlyPartMatch = episodes.size > 0 && parts.size > 0 &&
       existingMatches.every((n) => parts.has(n) && !episodes.has(n));
-    const addEpisodes = localized.size > 0 &&
-      !(explicitStandard && existing.episodes?.length) &&
+    const preserveStandard = explicitStandard && existing.episodes?.length;
+    const addOrdinal = singleOrdinal !== undefined && !preserveStandard;
+    const addBare = inferred !== undefined && !existing.episodes?.length &&
+      !existing.date && localized.size === 0;
+    const addLocalized = localized.size > 0 && !preserveStandard &&
       !(alreadyValid && !onlyPartMatch);
+    const addEpisodes = addOrdinal || addBare || addLocalized;
     const addSeasons = seasons.size > 0 && !existing.seasons?.length;
     if (addEpisodes || addSeasons) {
       // Parsed results are cached and shared across other requests. Clone only
@@ -581,7 +718,7 @@ export function mapPikPakActualFileEpisodes(
       }
       mapped.set(name, {
         ...existing,
-        ...(addEpisodes ? { episodes: [...localized] } : {}),
+        ...(addEpisodes ? { episodes: addOrdinal ? [singleOrdinal!] : addBare ? [inferred!] : [...localized] } : {}),
         ...(addSeasons ? { seasons: [...seasons] } : {}),
       });
     }

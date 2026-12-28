@@ -175,7 +175,10 @@ export async function resolveServiceWrappedStreams(
   }
 
   // Build metadata from StreamContext
-  const metadata = await buildMetadata(context);
+  const { metadata, pikpakMetadata } = await buildMetadata(
+    context,
+    torrentServices.some((service) => service.id === 'pikpak')
+  );
 
   // A hash can be shared by multiple addons. Do not discard its wrapped
   // result when any contributing addon is outside the configured episode
@@ -200,7 +203,8 @@ export async function resolveServiceWrappedStreams(
     metadata,
     userData.ip,
     userData.checkOwned,
-    skipTitleSeasonEpisodeHashes
+    skipTitleSeasonEpisodeHashes,
+    pikpakMetadata
   );
 
   // Collect debrid processing errors
@@ -234,6 +238,23 @@ export async function resolveServiceWrappedStreams(
     true
   );
 
+  // Retain the original metadata/cache identity for every other service.
+  // PikPak playback receives the same enriched coordinates used for its
+  // actual-file selection above.
+  let pikpakMetadataId = metadataId;
+  if (pikpakMetadata && processedTorrents.results.some((result) => result.service?.id === 'pikpak')) {
+    const enrichedId = getSimpleTextHash(JSON.stringify(pikpakMetadata));
+    if (enrichedId !== metadataId) {
+      await metadataStore().set(
+        enrichedId,
+        pikpakMetadata,
+        appConfig.builtins.debrid.playbackLinkValidity,
+        true
+      );
+    }
+    pikpakMetadataId = enrichedId;
+  }
+
   // Map original ParsedStreams by infoHash for result attribution
   const p2pByHash = new Map<string, ParsedStream[]>();
   for (const stream of allTorrentSourceStreams) {
@@ -250,6 +271,7 @@ export async function resolveServiceWrappedStreams(
     p2pByHash,
     encryptedStoreAuths,
     metadataId,
+    pikpakMetadataId,
     userData,
     addons,
     metadata
@@ -354,12 +376,13 @@ function buildAndDeduplicateTorrents(streams: ParsedStream[]): Torrent[] {
 }
 
 async function buildMetadata(
-  context: StreamContext
-): Promise<TitleMetadata | undefined> {
+  context: StreamContext,
+  enrichPikPak: boolean
+): Promise<{ metadata?: TitleMetadata; pikpakMetadata?: TitleMetadata }> {
   const contextMetadata = await context.getMetadata();
-  if (!contextMetadata) return undefined;
+  if (!contextMetadata) return {};
 
-  return {
+  const metadata: TitleMetadata = {
     titles: contextMetadata.titles?.map((t) => t.title) ?? [
       contextMetadata.title,
     ],
@@ -372,6 +395,16 @@ async function buildMetadata(
     absoluteEpisode: contextMetadata.absoluteEpisode,
     relativeAbsoluteEpisode: contextMetadata.relativeAbsoluteEpisode,
     seasonYear: contextMetadata.seasonYear,
+  };
+  return {
+    metadata,
+    pikpakMetadata: enrichPikPak ? {
+      ...metadata,
+      tvdbSeason: contextMetadata.tvdbSeason,
+      tvdbEpisode: contextMetadata.tvdbEpisode,
+      airDates: contextMetadata.episodeAirDates,
+      isDateBased: contextMetadata.isDateBased,
+    } : undefined,
   };
 }
 
@@ -393,6 +426,7 @@ async function buildDebridStreams(
   p2pByHash: Map<string, ParsedStream[]>,
   encryptedStoreAuths: Record<BuiltinServiceId, string | string[]>,
   metadataId: string,
+  pikpakMetadataId: string,
   userData: UserData,
   addons: Addon[],
   metadata: TitleMetadata | undefined
@@ -465,7 +499,7 @@ async function buildDebridStreams(
       ) {
         url = generatePlaybackUrl(
           encryptedStoreAuth as string,
-          metadataId,
+          result.service.id === 'pikpak' ? pikpakMetadataId : metadataId,
           fileInfo,
           result.file.name ?? result.title
         );
