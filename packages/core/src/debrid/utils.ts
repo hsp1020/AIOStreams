@@ -469,7 +469,8 @@ const FEATURE_MIN_SHARE = 0.1;
 
 /** A release's video files, without samples, creditless clips or disc extras. */
 export function featureFiles<T extends DebridFile & { streamable?: boolean }>(
-  files: T[]
+  files: T[],
+  enforceMinimumShare = true
 ): T[] {
   const videos = files.filter(
     (file) =>
@@ -478,6 +479,7 @@ export function featureFiles<T extends DebridFile & { streamable?: boolean }>(
       !isSampleName(file.name) &&
       !isCreditlessName(file.name)
   );
+  if (!enforceMinimumShare) return videos;
   const largest = videos.reduce((max, file) => Math.max(max, file.size), 0);
   return videos.filter((file) => file.size >= largest * FEATURE_MIN_SHARE);
 }
@@ -488,10 +490,14 @@ export function pikpakPartialFiles(
   parsedFiles: Map<string, ParsedResult>,
   metadata?: TitleMetadata
 ): DebridFile[] {
-  return featureFiles(files).filter((file) => {
+  const needsEpisode =
+    metadata?.episode !== undefined ||
+    metadata?.absoluteEpisode !== undefined ||
+    metadata?.isDateBased;
+  // For an explicitly matched episode, a different file's size is not
+  // evidence that this file is a sample. Preserve the movie feature heuristic.
+  return featureFiles(files, !needsEpisode).filter((file) => {
     if (!file.path || file.size <= 0 || typeof file.complete !== 'boolean') return false;
-    const needsEpisode = metadata?.episode !== undefined ||
-      metadata?.absoluteEpisode !== undefined || metadata?.isDateBased;
     if (!needsEpisode) return true;
     const parsed = parsedFiles.get(file.name ?? '');
     return !!parsed &&
