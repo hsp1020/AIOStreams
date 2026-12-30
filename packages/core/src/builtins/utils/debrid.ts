@@ -121,7 +121,8 @@ export async function processTorrents(
   clientIp?: string,
   checkOwned: boolean = true,
   skipTitleSeasonEpisodeHashes?: ReadonlySet<string>,
-  pikpakActualMetadata?: Metadata
+  pikpakActualMetadata?: Metadata,
+  requireActualEpisodeMatch = false
 ): Promise<{
   results: TorrentWithSelectedFile[];
   errors: { serviceId: BuiltinServiceId; error: Error }[];
@@ -160,7 +161,8 @@ export async function processTorrents(
         checkOwned,
         parsedTitlesMap,
         skipTitleSeasonEpisodeHashes,
-        service.id === 'pikpak' ? pikpakActualMetadata : undefined
+        service.id === 'pikpak' ? pikpakActualMetadata : undefined,
+        requireActualEpisodeMatch
       );
       return { serviceId: service.id, ...serviceResult, error: null };
     } catch (error) {
@@ -237,7 +239,8 @@ async function processTorrentsForDebridService(
   checkOwned: boolean,
   parsedTitlesMap: Map<string, ParsedResult>,
   skipTitleSeasonEpisodeHashes?: ReadonlySet<string>,
-  pikpakActualMetadata?: Metadata
+  pikpakActualMetadata?: Metadata,
+  requireActualEpisodeMatch = false
 ): Promise<{
   results: TorrentWithSelectedFile[];
   magnetCheckMs: number;
@@ -438,6 +441,7 @@ async function processTorrentsForDebridService(
           {
             useLevenshteinMatching: false,
             skipSeasonEpisodeCheck: torrent.confirmed,
+            requireActualEpisodeMatch,
           }
         )
       : { name: torrent.title, size: torrent.size, index: -1 };

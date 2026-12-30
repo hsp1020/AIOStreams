@@ -209,7 +209,8 @@ export async function resolveServiceWrappedStreams(
     userData.ip,
     userData.checkOwned,
     skipTitleSeasonEpisodeHashes,
-    pikpakMetadata
+    pikpakMetadata,
+    true // Validate actual files independently of torrent title confirmation.
   );
 
   // Collect debrid processing errors

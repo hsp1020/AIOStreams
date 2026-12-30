@@ -294,6 +294,8 @@ interface SelectionOptions {
   chosenIndex?: number;
   useLevenshteinMatching?: boolean;
   skipSeasonEpisodeCheck?: boolean;
+  /** Even for a confirmed torrent, require an actual matching episode file. */
+  requireActualEpisodeMatch?: boolean;
   printReport?: boolean;
   saveReport?: boolean;
 }
@@ -791,13 +793,20 @@ export function pikpakPartialFiles(
   return featureFiles(files, !needsEpisode).filter((file) => {
     if (!file.path || file.size <= 0 || typeof file.complete !== 'boolean') return false;
     if (!needsEpisode) return true;
-    const parsed = parsedFiles.get(file.name ?? '');
-    return !!parsed &&
-      !isSeasonWrong(parsed, metadata) &&
-      !isEpisodeWrong(parsed, metadata) &&
-      !!((parsed.date && metadata?.airDates?.includes(parsed.date)) ||
-        (parsed.episodes?.length && metadata?.episode !== undefined));
+    return matchesActualEpisode(parsedFiles.get(file.name ?? ''), metadata);
   });
+}
+
+/** A pack title is not evidence that one of its actual files matches. */
+function matchesActualEpisode(
+  parsed: ParsedResult | undefined,
+  metadata?: TitleMetadata
+): boolean {
+  return !!parsed &&
+    !isSeasonWrong(parsed, metadata) &&
+    !isEpisodeWrong(parsed, metadata) &&
+    !!((parsed.date && metadata?.airDates?.includes(parsed.date)) ||
+      (parsed.episodes?.length && metadata?.episode !== undefined));
 }
 
 /** Keeps one file when none are selectable, so nothing is still selected. */
@@ -858,6 +867,12 @@ export async function selectFileInTorrentOrNZB(
   const maxSize =
     torrentOrNZB.size || files.reduce((max, f) => Math.max(max, f.size), 0);
 
+  // Wrap confirmation applies to the torrent title, not the files inside it.
+  // The no-file-list fallback above and callers without this option stay unchanged.
+  const requireActualEpisodeMatch =
+    options?.requireActualEpisodeMatch &&
+    (!!metadata?.episode || !!metadata?.airDates?.length);
+
   // Score each file
   const fileScores = [];
   for (let index = 0; index < debridDownload.files.length; index++) {
@@ -888,6 +903,13 @@ export async function selectFileInTorrentOrNZB(
       logger.warn(`Parsed file not found for ${file.name}`);
       fileReport.skipped = true;
       fileReport.skipReason = 'No parsed metadata available';
+      report.files.push(fileReport);
+      continue;
+    }
+
+    if (requireActualEpisodeMatch && !matchesActualEpisode(parsed, metadata)) {
+      fileReport.skipped = true;
+      fileReport.skipReason = 'Actual file does not match the requested episode';
       report.files.push(fileReport);
       continue;
     }
