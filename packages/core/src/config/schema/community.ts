@@ -35,7 +35,7 @@ export const communitySchema = {
   },
   mediaInfoLookupWaitMs: {
     schema: z.coerce.number().int().min(0).max(3000),
-    default: 500,
+    default: 1000,
     label: 'Media info lookup wait (ms)',
     description:
       'Maximum foreground wait for missing community media info. Slow lookups finish in the background and populate the cache. 0 never waits for a new lookup.',
