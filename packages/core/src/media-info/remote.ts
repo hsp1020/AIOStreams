@@ -4,6 +4,7 @@ import { communityUrl } from '../community/client.js';
 import type { StoredFile } from '../db/repositories/media-info.js';
 import { isValidReleaseKey } from '../release-blocklist/keys.js';
 import { mayHold } from './filter.js';
+import { withinBudget } from './lookup-budget.js';
 import { checkPack, readPack } from './pack.js';
 
 const logger = createLogger('media-info');
@@ -41,6 +42,9 @@ const AnswerSchema = z.object({
 /** Each key's pack in base64, checked when fetched; empty when the site has none. */
 const cache = Cache.getInstance<string, string>('media-info:packs');
 let failedAt = 0;
+/** Overlapping stream lists share a single in-flight request per key. */
+const inFlight = new Map<string, Promise<string | undefined>>();
+const cacheKey = (base: string, key: string) => base + '\0' + key;
 
 async function fetchPacks(
   base: string,
@@ -55,11 +59,12 @@ async function fetchPacks(
     });
     if (!response.ok) throw new Error(`returned ${response.status}`);
     const found = new Map<string, string>();
+    const requested = new Set(keys);
     for (const { keys: asked, pack } of AnswerSchema.parse(
       await response.json()
     ).packs) {
       if (!checkPack(Buffer.from(pack, 'base64'))) continue;
-      for (const key of asked) found.set(key, pack);
+      for (const key of asked) if (requested.has(key)) found.set(key, pack);
     }
     return found;
   } catch (err) {
@@ -89,41 +94,83 @@ function rowsOf(releaseKey: string, pack: string): StoredFile[] {
   }
 }
 
+/** Start only the keys not held by another request; cache even after the UI stops waiting. */
+function loadMissing(base: string, keys: string[]): Promise<void>[] {
+  const missing = keys.filter((key) => !inFlight.has(cacheKey(base, key)));
+  if (Date.now() - failedAt > FAILURE_BACKOFF_MS) {
+    for (let i = 0; i < missing.length; i += MAX_LOOKUP_KEYS) {
+      const chunk = missing.slice(i, i + MAX_LOOKUP_KEYS);
+      const batch = fetchPacks(base, chunk);
+      for (const key of chunk) {
+        const scoped = cacheKey(base, key);
+        const work = batch.then(async (found) => {
+          if (!found) {
+            failedAt = Date.now();
+            return undefined;
+          }
+          const pack = found.get(key) ?? '';
+          await cache.set(scoped, pack, pack ? HIT_TTL : MISS_TTL);
+          return pack;
+        }).catch(() => undefined).finally(() => {
+          inFlight.delete(scoped);
+        });
+        inFlight.set(scoped, work);
+      }
+    }
+  }
+  return keys.flatMap((key) => {
+    const work = inFlight.get(cacheKey(base, key));
+    return work ? [work.then(() => undefined)] : [];
+  });
+}
+
 /** The community site's files for these keys, cached per key. */
 export async function remoteRows(keys: string[]): Promise<StoredFile[]> {
   const base = appConfig.community.mediaInfoLookups ? communityUrl() : null;
   const asked = [...new Set(keys.filter(isMediaInfoKey))];
   if (!base || asked.length === 0) return [];
-  const wanted = await mayHold(base, asked);
-  if (wanted.length === 0) return [];
-  const cached = await cache.getMany(wanted);
+
+  // Already known hits must never wait on the community membership filter.
+  const start = Date.now();
+  const cached = await cache.getMany(asked.map((key) => cacheKey(base, key)));
   const packs = new Map<string, string>();
-  wanted.forEach((key, i) => {
+  asked.forEach((key, i) => {
     if (cached[i]) packs.set(key, cached[i]);
   });
-  const missing = wanted.filter((_, i) => cached[i] === undefined);
-  // A site that's down would otherwise add its timeout to every stream list.
-  if (missing.length > 0 && Date.now() - failedAt > FAILURE_BACKOFF_MS) {
-    const chunks: string[][] = [];
-    for (let i = 0; i < missing.length; i += MAX_LOOKUP_KEYS) {
-      chunks.push(missing.slice(i, i + MAX_LOOKUP_KEYS));
-    }
-    await Promise.all(
-      chunks.map(async (chunk) => {
-        const found = await fetchPacks(base, chunk);
-        if (!found) {
-          failedAt = Date.now();
-          return;
-        }
-        await Promise.all(
-          chunk.map((key) => {
-            const pack = found.get(key);
-            if (pack) packs.set(key, pack);
-            return cache.set(key, pack ?? '', pack ? HIT_TTL : MISS_TTL);
-          })
-        );
-      })
-    );
+  const missing = asked.filter((_, i) => cached[i] === undefined);
+  const cachedHits = packs.size;
+  let finishedWithinBudget = true;
+  let unresolvedAtReturn = 0;
+  if (missing.length > 0) {
+    const work = (async () => {
+      const wanted = await mayHold(base, missing);
+      if (!wanted.length) return;
+      // Another request may have filled the cache while we waited for the filter.
+      const latest = await cache.getMany(wanted.map((key) => cacheKey(base, key)));
+      const remaining = wanted.filter((key, i) => {
+        if (latest[i]) packs.set(key, latest[i]!);
+        return latest[i] === undefined;
+      });
+      const waits = loadMissing(base, remaining);
+      // Record completed batches progressively; a slow batch does not hide fast ones.
+      await Promise.all(waits);
+      const filled = await cache.getMany(remaining.map((key) => cacheKey(base, key)));
+      remaining.forEach((key, i) => {
+        if (filled[i]) packs.set(key, filled[i]!);
+      });
+    })();
+    finishedWithinBudget = await withinBudget(work, appConfig.community.mediaInfoLookupWaitMs - (Date.now() - start));
+    // Preserve fast individual batches even if another batch is still running.
+    const ready = await cache.getMany(missing.map((key) => cacheKey(base, key)));
+    missing.forEach((key, i) => {
+      if (ready[i]) packs.set(key, ready[i]!);
+      if (ready[i] === undefined) unresolvedAtReturn++;
+    });
   }
+  logger.debug({
+    requested: asked.length, cachedHits, lookupHits: packs.size - cachedHits,
+    foregroundTimedOut: !finishedWithinBudget, unresolvedAtReturn,
+    elapsedMs: Date.now() - start,
+  }, 'community media info lookup summary');
   return [...packs].flatMap(([key, pack]) => rowsOf(key, pack));
 }

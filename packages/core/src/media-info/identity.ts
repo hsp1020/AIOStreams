@@ -4,6 +4,7 @@ import { isTrustedAddon } from '../presets/trust.js';
 import { unwrapProxyUrl } from '../proxy/token.js';
 import { torrentKey } from '../release-blocklist/keys.js';
 import { streamReleaseKey } from '../release-blocklist/stream-keys.js';
+import { getVerifiedWrappedMediaFile, type VerifiedMediaFile } from './verified-wrap.js';
 
 /** What finds a stream's probed files, without its NZB URL's credentials. */
 export interface MediaInfoIdentity {
@@ -15,6 +16,10 @@ export interface MediaInfoIdentity {
   title?: string;
   /** The release's size, or the file's when the stream names one. */
   size?: number;
+  /** A store-confirmed file: do not infer another file from its release title. */
+  verifiedFile?: VerifiedMediaFile;
+  /** Do not send known private torrent keys off this instance. */
+  localOnly?: boolean;
 }
 
 /**
@@ -60,15 +65,27 @@ function usenetIdentity(stream: ParsedStream): MediaInfoIdentity | undefined {
 }
 
 function torrentIdentity(stream: ParsedStream): MediaInfoIdentity | undefined {
-  if (!isTrustedAddon(stream.addon)) return undefined;
+  const verified = getVerifiedWrappedMediaFile(stream);
+  if (!verified && !isTrustedAddon(stream.addon)) return undefined;
   const key = torrentKey(stream.torrent?.infoHash);
   if (!key) return undefined;
+  if (verified) {
+    return {
+      releaseKeys: [key],
+      file: verified.path,
+      filename: verified.name,
+      size: verified.size,
+      verifiedFile: verified,
+      localOnly: stream.torrent?.private === true,
+    };
+  }
   return {
     releaseKeys: [key],
     file: stream.torrent?.file,
     filename: stream.filename,
     title: stream.torrent?.title ?? stream.folderName ?? stream.filename,
     size: stream.folderSize ?? stream.size,
+    localOnly: stream.torrent?.private === true,
   };
 }
 

@@ -25,11 +25,21 @@ export const communitySchema = {
   },
   mediaInfoLookups: {
     schema: z.boolean(),
-    default: false,
+    default: true,
     label: 'Look up media info on the community site',
     description:
       'Files with nothing stored here are looked up on the community site, so tracks show without probing them yourself. The list of what the site holds is checked first, so only the keys it has are sent.',
     env: 'COMMUNITY_MEDIA_INFO_LOOKUPS',
+    requiresRestart: false,
+    secret: false,
+  },
+  mediaInfoLookupWaitMs: {
+    schema: z.coerce.number().int().min(0).max(3000),
+    default: 500,
+    label: 'Media info lookup wait (ms)',
+    description:
+      'Maximum foreground wait for missing community media info. Slow lookups finish in the background and populate the cache. 0 never waits for a new lookup.',
+    env: 'COMMUNITY_MEDIA_INFO_LOOKUP_WAIT_MS',
     requiresRestart: false,
     secret: false,
   },

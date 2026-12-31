@@ -34,6 +34,7 @@ import {
   mapPikPakActualFileEpisodes,
 } from '../../debrid/index.js';
 import { ParsedResult } from '@aiostreams/release-parser';
+import { verifySelectedMediaFile } from '../../media-info/verified-wrap.js';
 import { preprocessTitle, normaliseTitle } from '../../parser/utils.js';
 export {
   extractInfoHashFromMagnet,
@@ -447,6 +448,7 @@ async function processTorrentsForDebridService(
       : { name: torrent.title, size: torrent.size, index: -1 };
 
     if (file) {
+      const verifiedMediaFile = verifySelectedMediaFile(torrent.hash, magnetCheckResult, file);
       const parsedMediaInfo = mergeParsedMediaInfos(
         torrent.parsedMediaInfo,
         parseMediaInfo(file.mediaInfo, file.mediaInfoSource)
@@ -459,6 +461,7 @@ async function processTorrentsForDebridService(
         seeders: magnetCheckResult?.seeders ?? torrent.seeders,
         indexer: torrent.library ? undefined : torrent.indexer,
         file,
+        verifiedMediaFile,
         parsedMediaInfo,
         service: {
           id: service.id,

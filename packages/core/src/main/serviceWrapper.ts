@@ -15,6 +15,7 @@ import {
   usesCapability,
 } from '../utils/index.js';
 import { layerMediaInfo } from '../media-info/apply.js';
+import { getVerifiedWrappedMediaFile, markVerifiedWrappedMediaFile } from '../media-info/verified-wrap.js';
 import {
   Torrent,
   BuiltinDebridServices,
@@ -286,6 +287,7 @@ export async function resolveServiceWrappedStreams(
   logger.debug(
     {
       debrid: debridStreams.length,
+      verifiedMediaFiles: debridStreams.filter(stream => getVerifiedWrappedMediaFile(stream)).length,
       wrapped: wrappedP2PStreams.length,
       reconfigure: reconfigureStreams.length,
     },
@@ -649,6 +651,9 @@ async function buildDebridStreams(
         }
       }
 
+      if (result.service?.cached && result.verifiedMediaFile) {
+        markVerifiedWrappedMediaFile(debridStream, result.verifiedMediaFile);
+      }
       debridStreams.push(debridStream);
     }
   }

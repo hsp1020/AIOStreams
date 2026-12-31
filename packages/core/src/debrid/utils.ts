@@ -1,4 +1,5 @@
 ﻿import { z } from 'zod';
+import type { VerifiedMediaFile } from '../media-info/verified-wrap.js';
 import {
   constants,
   createLogger,
@@ -271,6 +272,8 @@ export interface NZB extends BaseFile {
 
 export interface TorrentWithSelectedFile extends Torrent {
   file: DebridFile;
+  /** Internal proof: the selected file actually came from this hash's store file list. */
+  verifiedMediaFile?: VerifiedMediaFile;
   service?: {
     id: BuiltinServiceId;
     cached: boolean;

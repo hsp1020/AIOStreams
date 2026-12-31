@@ -31,6 +31,7 @@ import { mediaInfoIdentity, type MediaInfoIdentity } from './identity.js';
 import type { MediaInfoRecord, MediaTrack } from './record.js';
 import { REMOTE_ORIGIN_PREFIX, remoteRows } from './remote.js';
 import { noteLookup, sourceOf } from './activity.js';
+import { verifiedFileRow } from './verified-wrap.js';
 
 export { mediaInfoIdentity, type MediaInfoIdentity } from './identity.js';
 
@@ -154,6 +155,10 @@ async function pickFile(
   releaseFiles: number,
   metadata: () => Promise<TitleMetadata | undefined>
 ): Promise<Pick | undefined> {
+  if (identity.verifiedFile) {
+    const file = verifiedFileRow(identity.verifiedFile, rows);
+    return file ? { file } : undefined;
+  }
   const named = namedRow(identity, rows);
   if (named) return { file: named };
   if (releaseFiles === 1) return { file: largest(rows) };
@@ -235,8 +240,20 @@ async function findRecords(
   for (const row of await MediaInfoRepository.getFilesByKeys(keys.flat())) {
     add(row);
   }
-  const unknown = keys.filter((k) => !k.some((key) => rowsByKey.has(key)));
-  for (const row of await remoteRows(unknown.flat())) add(row);
+  const rowsFor = (index: number) => {
+    const all = keys[index].flatMap((key) => rowsByKey.get(key) ?? []);
+    const verified = identities[index].verifiedFile;
+    return byFile(verified ? all.filter((row) => row.size === verified.size) : all);
+  };
+  const unknown = keys.flatMap((k, index) => {
+    const identity = identities[index];
+    if (identity.localOnly) return [];
+    const missing = identity.verifiedFile
+      ? !verifiedFileRow(identity.verifiedFile, rowsFor(index))
+      : !k.some((key) => rowsByKey.has(key));
+    return missing ? k : [];
+  });
+  for (const row of await remoteRows(unknown)) add(row);
 
   const picks: (Pick | undefined)[] = [];
   for (const [index, identity] of identities.entries()) {
@@ -244,7 +261,7 @@ async function findRecords(
     const all = keys[index].flatMap((k) => rowsByKey.get(k) ?? []);
     // Any source that knows how many files the release has counts.
     const releaseFiles = Math.max(0, ...all.map((r) => r.releaseFiles));
-    const rows = byFile(all);
+    const rows = rowsFor(index);
     picks.push(
       rows.length
         ? await pickFile(identity, rows, releaseFiles, metadata)
@@ -255,7 +272,7 @@ async function findRecords(
     !pick ? [] : 'file' in pick ? [pick.file] : pick.siblings
   );
   const infos = await MediaInfoRepository.getInfos(
-    wanted.filter((row) => !row.info)
+    [...new Map(wanted.filter((row) => !row.info).map(row => [fileId(row), row])).values()]
   );
   const infoOf = (row: StoredFile) => row.info ?? infos.get(fileId(row));
   return picks.map((pick): Found | undefined => {
@@ -341,6 +358,7 @@ export async function resolveStoredMediaInfo(
     if (identity) eligible.push([stream, identity]);
   }
   if (eligible.length === 0) return;
+  const start = Date.now();
   try {
     let metadata: Promise<TitleMetadata | undefined> | undefined;
     const found = await findRecords(
@@ -348,11 +366,31 @@ export async function resolveStoredMediaInfo(
       () => (metadata ??= requestTitleMetadata(context))
     );
     const filledFrom: string[] = [];
-    for (const [index, [stream]] of eligible.entries()) {
+    let verifiedWrappedFilled = 0;
+    let verifiedWrappedCommunity = 0;
+    const verifiedWrappedEligible = eligible.filter(([, identity]) => identity.verifiedFile).length;
+    for (const [index, [stream, identity]] of eligible.entries()) {
       const hit = found[index];
       if (!hit) continue;
       applyMediaInfo(stream, hit.record, sourceOfOrigin(hit.origin));
       filledFrom.push(hit.origin);
+      if (identity.verifiedFile) {
+        verifiedWrappedFilled++;
+        if (hit.origin.startsWith(REMOTE_ORIGIN_PREFIX)) verifiedWrappedCommunity++;
+      }
+    }
+    if (verifiedWrappedEligible > 0) {
+      const community = filledFrom.filter(origin => origin.startsWith(REMOTE_ORIGIN_PREFIX)).length;
+      logger.info({
+        eligible: eligible.length,
+        verifiedWrappedEligible,
+        verifiedWrappedFilled,
+        verifiedWrappedCommunity,
+        localHits: filledFrom.length - community,
+        communityHits: community,
+        unfilled: eligible.length - filledFrom.length,
+        elapsedMs: Date.now() - start,
+      }, 'media info enrichment summary');
     }
     noteLookup(eligible.length, filledFrom);
     logger.debug(
