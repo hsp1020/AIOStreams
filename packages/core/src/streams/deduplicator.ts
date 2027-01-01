@@ -1,3 +1,4 @@
+import { traceHashReason } from '../main/hash-trace.js';
 import {
   MEDIA_INFO_QUALITY_TIERS,
   type FailoverContentType,
@@ -419,7 +420,10 @@ class StreamDeduplicator {
         const removed = [...beaten.get(winner)!, ...displaced].filter(
           (s) => !processedStreams.has(s)
         );
-        if (removed.length) addDuplicates(winner, removed);
+        if (removed.length) {
+          for (const stream of removed) traceHashReason('dedup.drop', stream, 'duplicate', winner);
+          addDuplicates(winner, removed);
+        }
       }
     }
 

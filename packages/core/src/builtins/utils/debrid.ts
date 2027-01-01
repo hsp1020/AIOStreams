@@ -1,3 +1,4 @@
+import { traceHashStage, traceHashReason } from '../../main/hash-trace.js';
 import {
   BuiltinServiceId,
   constants,
@@ -340,7 +341,9 @@ async function processTorrentsForDebridService(
       ? magnetCheckMap.get(torrent.hash)
       : undefined;
     const status = settled.get(torrent) ?? magnetCheckResult?.status;
+    traceHashReason('wrap.status', torrent, status ?? 'no status');
     if (status === 'failed') {
+      traceHashReason('wrap.drop', torrent, 'magnet status failed');
       filteredFailed++;
       continue;
     }
@@ -358,20 +361,24 @@ async function processTorrentsForDebridService(
         skipTitleSeasonEpisodeHashes?.has(torrent.hash ?? '')
       );
       if (reason === 'country' || reason === 'title') {
+        traceHashReason('wrap.drop', torrent, reason);
         filteredTitle++;
         continue;
       }
       if (reason === 'season') {
+        traceHashReason('wrap.drop', torrent, reason);
         filteredSeason++;
         continue;
       }
       if (reason === 'episode') {
+        traceHashReason('wrap.drop', torrent, reason);
         filteredEpisode++;
         continue;
       }
     }
 
     if (hasTooManySelectableFiles(magnetCheckResult?.files)) {
+      traceHashReason('wrap.drop', torrent, 'too many files');
       logger.debug(`Skipping torrent with too many files to select from`, {
         service: service.id,
         torrent: torrent.title,
@@ -431,7 +438,10 @@ async function processTorrentsForDebridService(
       : undefined;
     // Never publish a heuristic fallback for a partial episode or sample.
     // Incomplete eligible main files can still appear as uncached results.
-    if (eligibleFiles && !eligibleFiles.length) continue;
+    if (eligibleFiles && !eligibleFiles.length) {
+      traceHashReason('wrap.drop', torrent, 'no eligible PikPak files');
+      continue;
+    }
 
     const file: DebridFile | undefined = magnetCheckResult
       ? await selectFileInTorrentOrNZB(
@@ -447,6 +457,7 @@ async function processTorrentsForDebridService(
         )
       : { name: torrent.title, size: torrent.size, index: -1 };
 
+    if (!file) traceHashReason('wrap.drop', torrent, 'no selected file');
     if (file) {
       const verifiedMediaFile = verifySelectedMediaFile(torrent.hash, magnetCheckResult, file);
       const parsedMediaInfo = mergeParsedMediaInfos(
@@ -476,6 +487,7 @@ async function processTorrentsForDebridService(
     }
   }
 
+  traceHashStage('wrap.selected', results);
   logger.debug(`Finished processing of torrents`, {
     service: service.id,
     torrents: torrents.length,

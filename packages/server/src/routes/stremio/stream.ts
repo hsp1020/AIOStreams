@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import {
   AIOStreams,
   AIOStreamResponse,
+  runHashTrace,
   config as appConfig,
   createLogger,
   StremioTransformer,
@@ -57,22 +58,20 @@ router.get(
 
       const disableAutoplay = await aiostreams.shouldStopAutoPlay(type, id);
 
-      const response = await aiostreams.getStreams(id, type);
+      const { value: response, hashTrace } = await runHashTrace(req.query.traceHash, () => aiostreams.getStreams(id, type));
       const streamContext = aiostreams.getStreamContext();
 
       if (!streamContext) {
         throw new Error('Stream context not available');
       }
 
-      res
-        .status(200)
-        .json(
-          await transformer.transformStreams(
-            response,
-            streamContext.toFormatterContext(response.data.streams),
-            { provideStreamData, disableAutoplay }
-          )
-        );
+      const result = await transformer.transformStreams(
+        response,
+        streamContext.toFormatterContext(response.data.streams),
+        { provideStreamData, disableAutoplay }
+      );
+      const payload = hashTrace ? { ...result, hashTrace } : result;
+      res.status(200).json(payload);
     } catch (error) {
       let errorMessage =
         error instanceof Error ? error.message : 'Unknown error';

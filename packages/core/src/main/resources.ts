@@ -1,3 +1,4 @@
+import { traceHashStage } from './hash-trace.js';
 import pLimit from 'p-limit';
 import {
   Cache,
@@ -323,6 +324,7 @@ export async function processStreams(
   }
 
   const preServiceWrapIds = new Set(processedStreams.map((s) => s.id));
+  traceHashStage('pipeline.preWrap', processedStreams);
   const serviceWrapStart = Date.now();
   const resolvedResults = await resolveServiceWrappedStreams(
     processedStreams,
@@ -332,6 +334,7 @@ export async function processStreams(
   );
   serviceWrapMs = Date.now() - serviceWrapStart;
   processedStreams = resolvedResults.streams;
+  traceHashStage('pipeline.postWrap', processedStreams);
   errors.push(...resolvedResults.errors);
   if (resolvedResults.serviceTimings) {
     serviceWrapTimings = resolvedResults.serviceTimings;
@@ -344,6 +347,7 @@ export async function processStreams(
     const filterStart = Date.now();
     processedStreams = await ctx.filterer.filter(processedStreams, context);
     filterMs = Date.now() - filterStart;
+    traceHashStage('pipeline.postWrapFilter', processedStreams);
   }
 
   // The fetcher path already blocklist-filtered its streams; this pass only
@@ -351,11 +355,14 @@ export async function processStreams(
   // wrapping), and runs before dedup for the same failover-variant reason.
   if (isMeta || resolvedResults.hasNewStreams) {
     processedStreams = await ctx.filterer.filterBlocklisted(processedStreams);
+    traceHashStage('pipeline.blocklist', processedStreams);
   }
 
+  traceHashStage('pipeline.preDedup', processedStreams);
   const dedupStart = Date.now();
   processedStreams = await ctx.deduplicator.deduplicate(processedStreams);
   deduplicationMs = Date.now() - dedupStart;
+  traceHashStage('pipeline.postDedup', processedStreams);
 
   if (isMeta || resolvedResults.hasNewStreams) {
     const skipPerStreamIds =
@@ -408,6 +415,7 @@ export async function processStreams(
     context
   );
   selMs = Date.now() - selStart;
+  traceHashStage('pipeline.postSEL', finalStreams);
 
   if (failoverOpts?.position === 'beforeLimiting') {
     await buildPlayChain(
@@ -441,6 +449,7 @@ export async function processStreams(
   const limitStart = Date.now();
   finalStreams = await ctx.limiter.limit(finalStreams);
   limitMs = Date.now() - limitStart;
+  traceHashStage('pipeline.postLimit', finalStreams);
 
   if (!failoverOpts?.position || failoverOpts.position === 'last') {
     if (failoverOpts) {
@@ -865,6 +874,8 @@ export async function getStreams(
       });
     }
   }
+
+  traceHashStage('resource.final', finalStreams);
 
   if (ctx.userData.precacheNextEpisode && !preCaching) {
     let precache = false;

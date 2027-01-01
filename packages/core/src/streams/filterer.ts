@@ -1,3 +1,4 @@
+import { traceHashReason } from '../main/hash-trace.js';
 import { ParsedStream, UserData } from '../db/schemas.js';
 import {
   createLogger,
@@ -285,9 +286,10 @@ class StreamFilterer {
   public async filterBlocklisted(
     streams: ParsedStream[]
   ): Promise<ParsedStream[]> {
-    return applyReleaseBlocklist(streams, (_stream, verdict) =>
-      this.incrementRemovalReason('blocklisted', verdict.verdict ?? 'flagged')
-    );
+    return applyReleaseBlocklist(streams, (stream, verdict) => {
+      traceHashReason('blocklist.drop', stream, verdict.verdict ?? 'flagged');
+      this.incrementRemovalReason('blocklisted', verdict.verdict ?? 'flagged');
+    });
   }
 
   public getFilterTimings(): FilterTimings {
@@ -1523,13 +1525,17 @@ class StreamFilterer {
     };
 
     const shouldKeepStream = (stream: ParsedStream): boolean => {
+      const reject = (reason: keyof FilterStatistics['removed'], detail?: string) => {
+        if (!this.suppressStatistics) traceHashReason('basicFilter.drop', stream, reason);
+        this.incrementRemovalReason(reason, detail);
+      };
       if (
         resultAgeCheck &&
         stream.age !== undefined &&
         stream.age > resultAgeCheck.maxAgeHours &&
         !isDigitalReleaseExempt(stream)
       ) {
-        this.incrementRemovalReason(
+        reject(
           'resultPredatesRelease',
           resultAgeCheck.reason
         );
@@ -1803,7 +1809,7 @@ class StreamFilterer {
         this.userData.excludedStreamTypes?.includes(stream.type)
       ) {
         // Track stream type exclusions
-        this.incrementRemovalReason('excludedStreamType', stream.type);
+        reject('excludedStreamType', stream.type);
         return false;
       }
 
@@ -1814,7 +1820,7 @@ class StreamFilterer {
         this.userData.requiredStreamTypes.length > 0 &&
         !this.userData.requiredStreamTypes.includes(stream.type)
       ) {
-        this.incrementRemovalReason('requiredStreamType', stream.type);
+        reject('requiredStreamType', stream.type);
         return false;
       }
 
@@ -1830,7 +1836,7 @@ class StreamFilterer {
           (file?.resolution || 'Unknown') as any
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedResolution',
           file?.resolution || 'Unknown'
         );
@@ -1844,7 +1850,7 @@ class StreamFilterer {
           (file?.resolution || 'Unknown') as any
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredResolution',
           file?.resolution || 'Unknown'
         );
@@ -1857,7 +1863,7 @@ class StreamFilterer {
           (file?.quality || 'Unknown') as any
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedQuality',
           file?.quality || 'Unknown'
         );
@@ -1871,7 +1877,7 @@ class StreamFilterer {
           (file?.quality || 'Unknown') as any
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredQuality',
           file?.quality || 'Unknown'
         );
@@ -1884,7 +1890,7 @@ class StreamFilterer {
           file?.encode || ('Unknown' as any)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedEncode',
           file?.encode || 'Unknown'
         );
@@ -1898,7 +1904,7 @@ class StreamFilterer {
           file?.encode || ('Unknown' as any)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredEncode',
           file?.encode || 'Unknown'
         );
@@ -1917,7 +1923,7 @@ class StreamFilterer {
             tag
           )
         );
-        this.incrementRemovalReason('excludedVisualTag', tag!);
+        reject('excludedVisualTag', tag!);
         return false;
       }
 
@@ -1930,7 +1936,7 @@ class StreamFilterer {
           )
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredVisualTag',
           file?.visualTags.length ? file.visualTags.join(', ') : 'Unknown'
         );
@@ -1945,7 +1951,7 @@ class StreamFilterer {
         const tag = this.userData.excludedAudioTags.find((tag) =>
           (file?.audioTags.length ? file.audioTags : ['Unknown']).includes(tag)
         );
-        this.incrementRemovalReason('excludedAudioTag', tag!);
+        reject('excludedAudioTag', tag!);
         return false;
       }
 
@@ -1956,7 +1962,7 @@ class StreamFilterer {
           (file?.audioTags.length ? file.audioTags : ['Unknown']).includes(tag)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredAudioTag',
           file?.audioTags.length ? file.audioTags.join(', ') : 'Unknown'
         );
@@ -1977,7 +1983,7 @@ class StreamFilterer {
             : ['Unknown']
           ).includes(channel)
         );
-        this.incrementRemovalReason('excludedAudioChannel', channel!);
+        reject('excludedAudioChannel', channel!);
         return false;
       }
 
@@ -1991,7 +1997,7 @@ class StreamFilterer {
           ).includes(channel)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredAudioChannel',
           file?.audioChannels.length ? file.audioChannels.join(', ') : 'Unknown'
         );
@@ -2006,7 +2012,7 @@ class StreamFilterer {
           this.userData.excludedLanguages!.includes(lang as any)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedLanguage',
           file?.languages.length ? file.languages.join(', ') : 'Unknown'
         );
@@ -2021,7 +2027,7 @@ class StreamFilterer {
           (file?.languages.length ? file.languages : ['Unknown']).includes(lang)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredLanguage',
           file?.languages.length ? file.languages.join(', ') : 'Unknown'
         );
@@ -2036,7 +2042,7 @@ class StreamFilterer {
           this.userData.excludedSubtitles!.includes(sub as any)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedSubtitle',
           file?.subtitles?.length ? file.subtitles.join(', ') : 'Unknown'
         );
@@ -2051,7 +2057,7 @@ class StreamFilterer {
           (file?.subtitles?.length ? file.subtitles : ['Unknown']).includes(sub)
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredSubtitle',
           file?.subtitles?.length ? file.subtitles.join(', ') : 'Unknown'
         );
@@ -2066,7 +2072,7 @@ class StreamFilterer {
             group.toLowerCase()
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedReleaseGroup',
           file?.releaseGroup || 'Unknown'
         );
@@ -2082,7 +2088,7 @@ class StreamFilterer {
             group.toLowerCase()
         )
       ) {
-        this.incrementRemovalReason(
+        reject(
           'requiredReleaseGroup',
           file?.releaseGroup || 'Unknown'
         );
@@ -2092,12 +2098,12 @@ class StreamFilterer {
       // uncached
 
       if (this.userData.excludeUncached && stream.service?.cached === false) {
-        this.incrementRemovalReason('excludedUncached');
+        reject('excludedUncached');
         return false;
       }
 
       if (this.userData.excludeCached && stream.service?.cached === true) {
-        this.incrementRemovalReason('excludedCached');
+        reject('excludedCached');
         return false;
       }
 
@@ -2111,7 +2117,7 @@ class StreamFilterer {
           true
         ) === false
       ) {
-        this.incrementRemovalReason('excludedCached');
+        reject('excludedCached');
         return false;
       }
 
@@ -2125,7 +2131,7 @@ class StreamFilterer {
           false
         ) === false
       ) {
-        this.incrementRemovalReason('excludedUncached');
+        reject('excludedUncached');
         return false;
       }
 
@@ -2142,7 +2148,7 @@ class StreamFilterer {
             : seasons?.length
               ? `S${String(seasons[0]).padStart(2, '0')}-${String(seasons[seasons.length - 1]).padStart(2, '0')}`
               : undefined;
-        this.incrementRemovalReason(
+        reject(
           'excludeSeasonPacks',
           `${stream.parsedFile.title} - ${seasonStr}`
         );
@@ -2153,7 +2159,7 @@ class StreamFilterer {
         excludedRegexPatterns &&
         regexDecisionsMap.get(stream.id)?.excludedByRegex
       ) {
-        this.incrementRemovalReason('excludedRegex');
+        reject('excludedRegex');
         return false;
       }
       if (
@@ -2161,7 +2167,7 @@ class StreamFilterer {
         requiredRegexPatterns.length > 0 &&
         !regexDecisionsMap.get(stream.id)?.requiredByRegex
       ) {
-        this.incrementRemovalReason('requiredRegex');
+        reject('requiredRegex');
         return false;
       }
 
@@ -2169,7 +2175,7 @@ class StreamFilterer {
         excludedKeywordsPattern &&
         regexDecisionsMap.get(stream.id)?.excludedByKeywords
       ) {
-        this.incrementRemovalReason('excludedKeywords');
+        reject('excludedKeywords');
         return false;
       }
 
@@ -2177,7 +2183,7 @@ class StreamFilterer {
         requiredKeywordsPattern &&
         !regexDecisionsMap.get(stream.id)?.requiredByKeywords
       ) {
-        this.incrementRemovalReason('requiredKeywords');
+        reject('requiredKeywords');
         return false;
       }
 
@@ -2191,7 +2197,7 @@ class StreamFilterer {
           requiredSeederRange[0] &&
           (stream.torrent?.seeders ?? 0) < requiredSeederRange[0]
         ) {
-          this.incrementRemovalReason(
+          reject(
             'requiredSeederRange',
             `< ${requiredSeederRange[0]}`
           );
@@ -2202,7 +2208,7 @@ class StreamFilterer {
           requiredSeederRange[1] &&
           (stream.torrent?.seeders ?? 0) > requiredSeederRange[1]
         ) {
-          this.incrementRemovalReason(
+          reject(
             'requiredSeederRange',
             `> ${requiredSeederRange[1]}`
           );
@@ -2217,7 +2223,7 @@ class StreamFilterer {
             this.userData.seederRangeTypes.includes(typeForSeederRange))) &&
         inRange(stream.torrent?.seeders ?? 0, excludedSeederRange)
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedSeederRange',
           rangeLabel(excludedSeederRange)
         );
@@ -2231,7 +2237,7 @@ class StreamFilterer {
             this.userData.ageRangeTypes.includes(typeForAgeRange)))
       ) {
         if (requiredAgeRange[0] && (stream.age ?? 0) < requiredAgeRange[0]) {
-          this.incrementRemovalReason(
+          reject(
             'requiredAgeRange',
             `< ${requiredAgeRange[0]}h`
           );
@@ -2242,7 +2248,7 @@ class StreamFilterer {
           requiredAgeRange[1] &&
           (stream.age ?? 0) > requiredAgeRange[1]
         ) {
-          this.incrementRemovalReason(
+          reject(
             'requiredAgeRange',
             `> ${requiredAgeRange[1]}h`
           );
@@ -2257,7 +2263,7 @@ class StreamFilterer {
             this.userData.ageRangeTypes.includes(typeForAgeRange))) &&
         inRange(stream.age ?? 0, excludedAgeRange)
       ) {
-        this.incrementRemovalReason(
+        reject(
           'excludedAgeRange',
           rangeLabel(excludedAgeRange, 'h')
         );
@@ -2269,7 +2275,7 @@ class StreamFilterer {
         const _ymResult = performYearMatch(stream);
         accumPhase(phases.yearMatch, Date.now() - _ymStart);
         if (!_ymResult) {
-          this.incrementRemovalReason(
+          reject(
             'yearMatching',
             `${stream.parsedFile?.title || 'Unknown Title'} - ${stream.parsedFile?.year || 'Unknown Year'}`
           );
@@ -2300,14 +2306,14 @@ class StreamFilterer {
             ' ' +
             (seasonEpisode?.join(' • ') || 'Unknown');
 
-          this.incrementRemovalReason('seasonEpisodeMatching', detail);
+          reject('seasonEpisodeMatching', detail);
           return false;
         }
       }
 
       if (!shouldPassthroughStage(stream, 'episode')) {
         if (!performEpisodeTitleMatch(stream)) {
-          this.incrementRemovalReason(
+          reject(
             'episodeTitleMatching',
             `${stream.parsedFile?.title || 'Unknown Title'} - ${stream.parsedFile?.episodeTitle}`
           );
@@ -2320,7 +2326,7 @@ class StreamFilterer {
         const _tmResult = performTitleMatch(stream);
         accumPhase(phases.titleMatch, Date.now() - _tmStart);
         if (!_tmResult) {
-          this.incrementRemovalReason(
+          reject(
             'titleMatching',
             `${stream.parsedFile?.title || 'Unknown Title'}${stream.parsedFile?.country ? ` (${stream.parsedFile.country})` : ''}${type === 'movie' ? ` - (${stream.parsedFile?.year || 'Unknown Year'})` : ''}`
           );
@@ -2355,7 +2361,7 @@ class StreamFilterer {
           finalSizeRange[0] &&
           stream.size < finalSizeRange[0]
         ) {
-          this.incrementRemovalReason(
+          reject(
             'size',
             `< ${formatBytes(finalSizeRange[0], 1000)}`
           );
@@ -2366,7 +2372,7 @@ class StreamFilterer {
           finalSizeRange[1] &&
           stream.size > finalSizeRange[1]
         ) {
-          this.incrementRemovalReason(
+          reject(
             'size',
             `> ${formatBytes(finalSizeRange[1], 1000)}`
           );
@@ -2405,7 +2411,7 @@ class StreamFilterer {
           finalBitrateRange[0] !== undefined &&
           stream.bitrate < finalBitrateRange[0]
         ) {
-          this.incrementRemovalReason(
+          reject(
             'bitrate',
             `< ${formatBitrate(finalBitrateRange[0])}`
           );
@@ -2415,7 +2421,7 @@ class StreamFilterer {
           finalBitrateRange[1] !== undefined &&
           stream.bitrate > finalBitrateRange[1]
         ) {
-          this.incrementRemovalReason(
+          reject(
             'bitrate',
             `> ${formatBitrate(finalBitrateRange[1])}`
           );
@@ -2649,6 +2655,7 @@ class StreamFilterer {
       ) {
         return true;
       }
+      traceHashReason('SEL.drop', stream, 'included expression reevaluation');
       this.incrementRemovalReason(
         'includedExpressionReevaluation',
         'no longer selected on the full result set'
@@ -2700,6 +2707,7 @@ class StreamFilterer {
               !shouldPassthroughStage(stream, 'excluded') &&
               !streamsToRemove.has(stream.id)
             ) {
+              traceHashReason('SEL.drop', stream, 'excluded expression');
               streamsToRemove.add(stream.id);
               newlyRemoved++;
             }
@@ -2805,7 +2813,11 @@ class StreamFilterer {
         'streams kept by required conditions'
       );
       // remove all streams that are not in the streamsToKeep set
-      streams = streams.filter((stream) => streamsToKeep.has(stream.id));
+      streams = streams.filter((stream) => {
+        const kept = streamsToKeep.has(stream.id);
+        if (!kept) traceHashReason('SEL.drop', stream, 'required expression not matched');
+        return kept;
+      });
 
       // Collect pin instructions from required selector
       for (const [id, pos] of selector.getPinInstructions()) {

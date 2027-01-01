@@ -1,3 +1,4 @@
+import { traceHashStage } from '../main/hash-trace.js';
 import { Addon, ParsedStream, UserData } from '../db/schemas.js';
 import {
   constants,
@@ -248,6 +249,7 @@ class StreamFetcher {
       const results = await Promise.all(addons.map(fetchFromAddon));
 
       const groupStreams = results.flatMap((r) => r.streams);
+      traceHashStage('fetch.group.input', groupStreams);
       const groupErrors = results.flatMap((r) => r.errors);
       const groupStatistics = results
         .flatMap((r) => r.statistic)
@@ -267,11 +269,12 @@ class StreamFetcher {
 
       // Blocklist runs before dedup so a flagged candidate never survives
       // as a failover variant harvested from discarded duplicates.
-      const filteredStreams = await this.deduplicate.deduplicate(
-        await this.filter.filterBlocklisted(
-          await this.filter.filter(groupStreams, context)
-        )
-      );
+      const basicFiltered = await this.filter.filter(groupStreams, context);
+      traceHashStage('fetch.basicFilter', basicFiltered);
+      const blocklistFiltered = await this.filter.filterBlocklisted(basicFiltered);
+      traceHashStage('fetch.blocklist', blocklistFiltered);
+      const filteredStreams = await this.deduplicate.deduplicate(blocklistFiltered);
+      traceHashStage('fetch.dedup', filteredStreams);
 
       // Run preferred matching AFTER filter
       await this.precompute.precomputePreferred(filteredStreams, context);

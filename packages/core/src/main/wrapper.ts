@@ -1,3 +1,4 @@
+import { traceHashStage, traceHashReason } from './hash-trace.js';
 import {
   Addon,
   AddonCatalog,
@@ -361,6 +362,7 @@ export class Wrapper {
 
   async getStreams(type: string, id: string): Promise<ParsedStream[]> {
     const validator = (data: any): Stream[] => {
+      if (Array.isArray(data.streams)) traceHashStage('addon.raw', data.streams);
       return this.validateArray(data.streams, StreamSchema, 'streams');
     };
 
@@ -396,7 +398,9 @@ export class Wrapper {
     const parser = new (this.preset.getParser())(this.addon);
     let invalidateCache: boolean = false;
     try {
+      traceHashStage('addon.validated', streams);
       const parsedStreams = await this.parseStreams(parser, streams);
+      traceHashStage('addon.parsed', parsedStreams);
       if (parsedStreams.every((stream) => stream.error)) {
         invalidateCache = true;
       }
@@ -532,7 +536,9 @@ export class Wrapper {
       try {
         const result = parser.parse(stream);
         if (!('skip' in result)) parsed.push(result);
+        else traceHashReason('addon.parse', stream, 'parser skipped');
       } catch (error) {
+        traceHashReason('addon.parse', stream, 'parser error');
         logger.error(
           {
             addon: this.getAddonName(this.addon),
